@@ -5,7 +5,7 @@ Lightweight FastAPI service and web UI for **AdGuard Home** + **Home Assistant**
 1. **Detects unknown / randomized-MAC devices** appearing in AdGuard Home's clients or query log.
 2. **Sends actionable Home Assistant mobile notifications** with recent DNS domain clues (e.g. `roblox.com`, `icloud.com`) so you can tap your configured groups (e.g. **Add to Son**, **Add to Daughter**, **Trusted**) or **Flag for Later**.
 3. **Acts as the single writer to AdGuard Home's `/control/clients/update` API** using an `asyncio.Lock` and atomic read-modify-write—preventing Home Assistant parental-control toggles from clobbering dynamically added IPs or other client settings.
-4. **Includes a first-run Setup Wizard, admin login, separate Home Assistant API key, editable groups, and live Settings UI** on port `8086`.
+4. **Includes a first-run Setup Wizard, admin login, separate Home Assistant API key, editable groups, and live Settings UI** on port `8086`. Active blocked services are displayed read-only in the Groups tab so **Home Assistant** remains the single parental-control panel and policy source of truth.
 
 ---
 

@@ -1,18 +1,3 @@
-const SERVICE_PRESETS = [
-  { id: "youtube", label: "YouTube", services: ["youtube"] },
-  {
-    id: "social",
-    label: "Social",
-    services: ["tiktok", "instagram", "snapchat", "facebook", "twitter", "reddit", "discord"],
-  },
-  {
-    id: "gaming",
-    label: "Gaming",
-    services: ["roblox", "steam", "epic_games", "playstation", "xboxlive", "nintendo", "twitch"],
-  },
-  { id: "twitch", label: "Twitch", services: ["twitch"] },
-];
-
 const state = {
   filter: "active",
   groups: [],
@@ -674,23 +659,28 @@ function renderGroups() {
 
     if (group.exists) {
       const svcWrap = document.createElement("div");
-      svcWrap.append(makeEl("p", "group-label", "Quick Blocked Services"));
-      const toggles = makeEl("div", "service-toggles");
-      const activeSet = new Set(group.blocked_services || []);
-      for (const preset of SERVICE_PRESETS) {
-        const allBlocked = preset.services.every((s) => activeSet.has(s));
-        const btn = makeEl("button", "btn btn-sm toggle-btn", preset.label);
-        btn.type = "button";
-        btn.setAttribute("aria-pressed", String(allBlocked));
-        btn.addEventListener("click", () => toggleServicePreset(group, preset, allBlocked));
-        toggles.append(btn);
+      svcWrap.append(makeEl("p", "group-label", "Blocked Services (Managed by Home Assistant)"));
+      const blocked = Array.isArray(group.blocked_services) ? group.blocked_services : [];
+      if (group.use_global_blocked_services) {
+        const list = makeEl("div", "chip-list");
+        list.append(makeEl("span", "chip", "Using Global policy"));
+        svcWrap.append(list);
+      } else if (blocked.length > 0) {
+        const list = makeEl("div", "chip-list");
+        for (const svc of blocked) {
+          list.append(makeEl("span", "chip chip-blocked", svc));
+        }
+        svcWrap.append(list);
+      } else {
+        svcWrap.append(makeEl("p", "muted", "None (unrestricted)"));
       }
-      svcWrap.append(toggles);
-      if ((group.blocked_services || []).length > 0) {
-        svcWrap.append(
-          makeEl("p", "muted", `Active: ${group.blocked_services.join(", ")}`),
-        );
-      }
+      svcWrap.append(
+        makeEl(
+          "p",
+          "muted",
+          "Blocked services are controlled in Home Assistant so there is one source of truth.",
+        ),
+      );
       card.append(svcWrap);
     }
 
@@ -818,25 +808,6 @@ async function classifyDevice(ip, action, group) {
       body: JSON.stringify({ ip, action, group }),
     });
     showToast(action === "assign" ? `Assigned ${ip} to ${group}` : `Marked ${ip} as ${action}`);
-    await loadDashboard();
-  } catch (err) {
-    showAlert(alertBannerEl, err.message);
-  }
-}
-
-async function toggleServicePreset(group, preset, currentlyBlocked) {
-  const next = new Set(group.blocked_services || []);
-  for (const svc of preset.services) {
-    if (currentlyBlocked) next.delete(svc);
-    else next.add(svc);
-  }
-  const target = group.slug || group.name;
-  try {
-    await apiFetch(`/api/v1/groups/${encodeURIComponent(target)}/services`, {
-      method: "POST",
-      body: JSON.stringify({ services: [...next] }),
-    });
-    showToast(`${currentlyBlocked ? "Unblocked" : "Blocked"} ${preset.label} for ${group.name}`);
     await loadDashboard();
   } catch (err) {
     showAlert(alertBannerEl, err.message);
