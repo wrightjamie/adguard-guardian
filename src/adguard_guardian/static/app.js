@@ -1,7 +1,17 @@
+const SUGGESTED_GROUPS = [
+  { slug: "iot", name: "IoT Devices", notify_action: false },
+  { slug: "self-hosted", name: "Self-Hosted", notify_action: false },
+  { slug: "tvs", name: "Smart TVs", notify_action: false },
+  { slug: "guests", name: "Guest Devices", notify_action: false },
+];
+
 const state = {
   filter: "active",
+  search: "",
+  groupFilter: "",
   groups: [],
   configuredGroups: [],
+  ipHostnames: {},
   devices: [],
   wizardGroups: [],
   discoveredAdguardClients: [],
@@ -21,8 +31,13 @@ const viewApp = document.getElementById("view-app");
 
 const devicesTbodyEl = document.getElementById("devices-tbody");
 const groupsGridEl = document.getElementById("groups-grid");
+const suggestedGroupsBarEl = document.getElementById("suggested-groups-bar");
+const deviceSearchInput = document.getElementById("device-search");
+const deviceGroupFilterEl = document.getElementById("device-group-filter");
 const countActiveEl = document.getElementById("count-active");
 const countFlaggedEl = document.getElementById("count-flagged");
+const countAssignedEl = document.getElementById("count-assigned");
+const countIgnoredEl = document.getElementById("count-ignored");
 
 const scanBtn = document.getElementById("scan-btn");
 const logoutBtn = document.getElementById("logout-btn");
@@ -510,23 +525,89 @@ logoutBtn.addEventListener("click", async () => {
 // ======================================================================
 // Devices & Groups Dashboard
 // ======================================================================
+function shortGroupLabel(group) {
+  const slug = String(group.slug || "").toLowerCase();
+  const known = {
+    son: "Son",
+    daughter: "Daughter",
+    trusted: "Trusted",
+    tvs: "Smart TVs",
+    iot: "IoT",
+    "self-hosted": "Self-Hosted",
+    guests: "Guests",
+  };
+  if (known[slug]) return known[slug];
+  const name = String(group.name || slug || "").trim();
+  const trimmed = name.replace(/\s+Devices$/i, "").replace(/'s$/i, "");
+  return trimmed || name;
+}
+
+function updateGroupFilterOptions() {
+  const names = new Set(state.configuredGroups.map((g) => g.name));
+  for (const d of state.devices) {
+    if (d.status === "assigned" && d.assigned_group) {
+      names.add(d.assigned_group);
+    }
+  }
+  const previous = state.groupFilter;
+  deviceGroupFilterEl.textContent = "";
+  const allOpt = document.createElement("option");
+  allOpt.value = "";
+  allOpt.textContent = "All groups";
+  deviceGroupFilterEl.append(allOpt);
+  for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    deviceGroupFilterEl.append(opt);
+  }
+  state.groupFilter = names.has(previous) ? previous : "";
+  deviceGroupFilterEl.value = state.groupFilter;
+  deviceGroupFilterEl.hidden = state.filter !== "assigned";
+}
+
 function renderDevices() {
   const activeCount = state.devices.filter(
     (d) => d.status === "pending" || d.status === "flagged",
   ).length;
   const flaggedCount = state.devices.filter((d) => d.status === "flagged").length;
+  const assignedCount = state.devices.filter((d) => d.status === "assigned").length;
+  const ignoredCount = state.devices.filter((d) => d.status === "ignored").length;
   countActiveEl.textContent = String(activeCount);
   countFlaggedEl.textContent = String(flaggedCount);
+  countAssignedEl.textContent = String(assignedCount);
+  countIgnoredEl.textContent = String(ignoredCount);
 
+  updateGroupFilterOptions();
+
+  const query = state.search.trim().toLowerCase();
   const filtered = state.devices.filter((d) => {
-    if (state.filter === "active") return d.status === "pending" || d.status === "flagged";
-    return d.status === state.filter;
+    const statusMatch =
+      state.filter === "active"
+        ? d.status === "pending" || d.status === "flagged"
+        : d.status === state.filter;
+    if (!statusMatch) return false;
+    if (state.filter === "assigned" && state.groupFilter && d.assigned_group !== state.groupFilter) {
+      return false;
+    }
+    if (!query) return true;
+    const haystack = [
+      d.ip,
+      d.hostname,
+      d.assigned_group,
+      ...(Array.isArray(d.sample_domains) ? d.sample_domains : []),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(query);
   });
 
   devicesTbodyEl.textContent = "";
   if (filtered.length === 0) {
     const tr = document.createElement("tr");
-    const td = makeEl("td", "empty-cell", "No devices in this view.");
+    const msg = query ? "No devices match your search." : "No devices in this view.";
+    const td = makeEl("td", "empty-cell", msg);
     td.colSpan = 5;
     tr.append(td);
     devicesTbodyEl.append(tr);
@@ -569,20 +650,27 @@ function renderDevices() {
     const actionsTd = document.createElement("td");
     const actionRow = makeEl("div", "action-row");
     for (const grp of state.configuredGroups) {
-      const btn = makeEl("button", "btn btn-sm", grp.slug);
+      const btn = makeEl("button", "btn btn-sm", shortGroupLabel(grp));
       btn.type = "button";
       btn.title = `Assign ${device.ip} to ${grp.name}`;
       btn.addEventListener("click", () => classifyDevice(device.ip, "assign", grp.slug));
       actionRow.append(btn);
     }
+    if (device.status !== "flagged" || device.status !== "ignored") {
+      if (state.configuredGroups.length > 0) {
+        const divider = makeEl("span", "action-divider");
+        divider.setAttribute("aria-hidden", "true");
+        actionRow.append(divider);
+      }
+    }
     if (device.status !== "flagged") {
-      const flagBtn = makeEl("button", "btn btn-sm", "Flag");
+      const flagBtn = makeEl("button", "btn btn-sm btn-subtle", "Flag");
       flagBtn.type = "button";
       flagBtn.addEventListener("click", () => classifyDevice(device.ip, "flag"));
       actionRow.append(flagBtn);
     }
     if (device.status !== "ignored") {
-      const ignoreBtn = makeEl("button", "btn btn-sm", "Ignore");
+      const ignoreBtn = makeEl("button", "btn btn-sm btn-subtle", "Ignore");
       ignoreBtn.type = "button";
       ignoreBtn.addEventListener("click", () => classifyDevice(device.ip, "ignore"));
       actionRow.append(ignoreBtn);
@@ -593,7 +681,52 @@ function renderDevices() {
   }
 }
 
+function renderSuggestedGroups() {
+  const existingSlugs = new Set(state.groups.map((g) => String(g.slug || "").toLowerCase()));
+  const existingNames = new Set(state.groups.map((g) => String(g.name || "").toLowerCase()));
+  const missing = SUGGESTED_GROUPS.filter(
+    (item) =>
+      !existingSlugs.has(item.slug.toLowerCase()) &&
+      !existingNames.has(item.name.toLowerCase()),
+  );
+
+  suggestedGroupsBarEl.textContent = "";
+  if (missing.length === 0) {
+    suggestedGroupsBarEl.hidden = true;
+    return;
+  }
+
+  suggestedGroupsBarEl.append(makeEl("span", "quick-add-label", "Quick-add categories:"));
+  for (const item of missing) {
+    const btn = makeEl("button", "btn btn-sm", `+ ${item.name}`);
+    btn.type = "button";
+    btn.addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/v1/groups", {
+          method: "POST",
+          body: JSON.stringify(item),
+        });
+        showToast(`Added group ${item.name}`);
+        await loadDashboard();
+      } catch (err) {
+        showAlert(alertBannerEl, err.message);
+      }
+    });
+    suggestedGroupsBarEl.append(btn);
+  }
+  suggestedGroupsBarEl.hidden = false;
+}
+
+function resolveHostname(ip) {
+  if (state.ipHostnames && state.ipHostnames[ip]) {
+    return state.ipHostnames[ip];
+  }
+  const match = state.devices.find((d) => d.ip === ip && d.hostname);
+  return match ? match.hostname : "";
+}
+
 function renderGroups() {
+  renderSuggestedGroups();
   groupsGridEl.textContent = "";
   if (state.groups.length === 0) {
     groupsGridEl.append(makeEl("p", "empty-cell", "No groups yet. Click + Add Group to create one."));
@@ -628,7 +761,14 @@ function renderGroups() {
     } else {
       const chipList = makeEl("div", "chip-list");
       for (const ip of group.ids) {
-        const chip = makeEl("span", "chip", ip);
+        const host = resolveHostname(ip);
+        const chip = makeEl("span", "chip");
+        if (host) {
+          chip.append(document.createTextNode(host));
+          chip.append(makeEl("span", "chip-host", `(${ip})`));
+        } else {
+          chip.textContent = ip;
+        }
         if (group.ids.length > 1) {
           const removeBtn = makeEl("button", "chip-remove", "×");
           removeBtn.type = "button";
@@ -636,7 +776,7 @@ function renderGroups() {
           removeBtn.addEventListener("click", () => {
             openConfirm({
               title: "Remove IP from group?",
-              message: `Remove ${ip} from "${group.name}"? If it appears again, Guardian will surface it as a new device.`,
+              message: `Remove ${host ? `${host} (${ip})` : ip} from "${group.name}"? If it appears again, Guardian will surface it as a new device.`,
               confirmLabel: "Remove IP",
               onConfirm: async () => {
                 const target = group.slug || group.name;
@@ -792,6 +932,7 @@ async function loadDashboard() {
     try {
       const groupsData = await apiFetch("/api/v1/groups");
       state.groups = groupsData.groups || [];
+      state.ipHostnames = groupsData.ip_hostnames || {};
       renderGroups();
     } catch (grpErr) {
       showAlert(alertBannerEl, grpErr.message);
@@ -835,6 +976,16 @@ scanBtn.addEventListener("click", async () => {
 });
 
 document.getElementById("refresh-groups-btn").addEventListener("click", () => loadDashboard());
+
+deviceSearchInput.addEventListener("input", () => {
+  state.search = deviceSearchInput.value;
+  renderDevices();
+});
+
+deviceGroupFilterEl.addEventListener("change", () => {
+  state.groupFilter = deviceGroupFilterEl.value;
+  renderDevices();
+});
 
 for (const btn of document.querySelectorAll("[data-filter]")) {
   btn.addEventListener("click", () => {

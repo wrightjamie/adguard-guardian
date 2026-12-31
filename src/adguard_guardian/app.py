@@ -713,7 +713,19 @@ def create_app(
                 }
             )
 
-        return {"groups": groups_out}
+        ip_hostnames: dict[str, str] = {}
+        for auto in data["auto_clients"]:
+            ip = str(auto.get("ip") or "").strip()
+            hostname = str(auto.get("name") or "").strip()
+            if ip and hostname:
+                ip_hostnames[ip] = hostname
+        for tracked in db.list_devices():
+            ip = str(tracked.get("ip") or "").strip()
+            hostname = str(tracked.get("hostname") or "").strip()
+            if ip and hostname and ip not in ip_hostnames:
+                ip_hostnames[ip] = hostname
+
+        return {"groups": groups_out, "ip_hostnames": ip_hostnames}
 
     @app.post(
         "/api/v1/groups",
