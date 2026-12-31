@@ -1,0 +1,28 @@
+services:
+  adguard-guardian:
+    build: .
+    container_name: AdGuard-Guardian
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "8086:8086"
+    environment:
+      - TZ=${TZ:-Europe/Dublin}
+      - DATA_DIR=/app/data
+      # All settings below are optional — configure everything in the first-run Setup Wizard at :8086
+      - GUARDIAN_MASTER_KEY=${GUARDIAN_MASTER_KEY:-}
+      - ADGUARD_URL=${ADGUARD_URL:-}
+      - ADGUARD_USERNAME=${ADGUARD_USERNAME:-}
+      - ADGUARD_PASSWORD=${ADGUARD_PASSWORD:-}
+      - HA_URL=${HA_URL:-}
+      - HA_TOKEN=${HA_TOKEN:-}
+      - HA_NOTIFY_SERVICES=${HA_NOTIFY_SERVICES:-}
+      - GUARDIAN_API_TOKEN=${GUARDIAN_API_TOKEN:-}
+      - GUARDIAN_GROUPS=${GUARDIAN_GROUPS:-son=Son's Devices,daughter=Daughter's Devices,trusted=Trusted Devices,tvs=Smart TVs}
+      - NOTIFY_ACTION_GROUPS=${NOTIFY_ACTION_GROUPS:-son,daughter,trusted}
+      - NOTIFY_INCLUDE_FLAG=${NOTIFY_INCLUDE_FLAG:-true}
+      - POLL_INTERVAL_SECONDS=${POLL_INTERVAL_SECONDS:-60}
+      - AUTO_CREATE_CLIENTS=${AUTO_CREATE_CLIENTS:-true}
+      - IGNORE_IPS=${IGNORE_IPS:-127.0.0.1,::1}
+    volumes:
+      - /volume2/docker/adguard-guardian/data:/app/data

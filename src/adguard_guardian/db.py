@@ -1,0 +1,581 @@
+"""Lightweight SQLite persistence for tracked devices, settings, and managed groups."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from adguard_guardian.config import Settings
+from adguard_guardian.security import SecretBox
+
+VALID_STATUSES = ("pending", "flagged", "assigned", "ignored")
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+def _utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def validate_slug(raw_slug: str) -> str:
+    """Validate and normalize a group slug."""
+    slug = raw_slug.strip().lower()
+    if not SLUG_RE.match(slug):
+        raise ValueError(
+            "Group slug must be 1–32 lowercase characters using letters, numbers, '-' or '_'."
+        )
+    return slug
+
+
+@dataclass
+class RuntimeConfig:
+    """Effective runtime configuration (DB values merged over environment defaults)."""
+
+    setup_complete: bool
+    adguard_url: str
+    adguard_username: str
+    adguard_password: str
+    ha_url: str
+    ha_token: str
+    ha_notify_services: list[str]
+    poll_interval_seconds: int
+    auto_create_clients: bool
+    ignore_ips: set[str]
+    notify_include_flag: bool
+    api_key: str
+    tz: str
+    groups: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def groups_map(self) -> dict[str, str]:
+        return {g["slug"]: g["name"] for g in self.groups}
+
+    @property
+    def name_to_slug(self) -> dict[str, str]:
+        return {g["name"]: g["slug"] for g in self.groups}
+
+    @property
+    def notify_action_groups(self) -> list[str]:
+        return [g["slug"] for g in self.groups if g.get("notify_action")]
+
+    def resolve_group_name(self, group_or_slug: str) -> str:
+        cleaned = group_or_slug.strip()
+        if not cleaned:
+            return cleaned
+        return self.groups_map.get(cleaned.lower(), cleaned)
+
+    def resolve_group_slug(self, name_or_slug: str) -> str | None:
+        cleaned = name_or_slug.strip()
+        if cleaned.lower() in self.groups_map:
+            return cleaned.lower()
+        return self.name_to_slug.get(cleaned)
+
+
+class GuardianDB:
+    """Thread-safe SQLite store for device triage state, encrypted config, and groups."""
+
+    def __init__(self, db_path: Path, secret_box: SecretBox | None = None) -> None:
+        self.db_path = Path(db_path)
+        self.secret_box = secret_box or SecretBox(self.db_path.parent)
+        self._lock = threading.Lock()
+        self.init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def init_db(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS devices (
+                    ip TEXT PRIMARY KEY,
+                    hostname TEXT,
+                    source TEXT,
+                    sample_domains TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    assigned_group TEXT,
+                    first_seen TEXT NOT NULL,
+                    last_seen TEXT NOT NULL,
+                    notified_at TEXT,
+                    seen_count INTEGER NOT NULL DEFAULT 1
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_config (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    encrypted INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS groups (
+                    slug TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    notify_action INTEGER NOT NULL DEFAULT 0,
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            conn.commit()
+
+    # ------------------------------------------------------------------
+    # Config & Admin
+    # ------------------------------------------------------------------
+    def get_config(self, key: str, default: str = "") -> str:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT value, encrypted FROM app_config WHERE key = ?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return default
+        raw = str(row["value"])
+        if row["encrypted"]:
+            return self.secret_box.decrypt(raw)
+        return raw
+
+    def has_config(self, key: str) -> bool:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT 1 FROM app_config WHERE key = ?", (key,)).fetchone()
+        return row is not None
+
+    def set_config(self, key: str, value: str, *, encrypted: bool = False) -> None:
+        stored = self.secret_box.encrypt(value) if encrypted and value else value
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_config (key, value, encrypted)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, encrypted = excluded.encrypted
+                """,
+                (key, stored, 1 if encrypted else 0),
+            )
+            conn.commit()
+
+    def is_setup_complete(self) -> bool:
+        return self.get_config("setup_complete", "false").lower() == "true"
+
+    def set_admin(self, username: str, password_hash: str) -> None:
+        self.set_config("admin_username", username.strip())
+        self.set_config("admin_password_hash", password_hash, encrypted=False)
+
+    def get_admin(self) -> tuple[str, str] | None:
+        username = self.get_config("admin_username")
+        pw_hash = self.get_config("admin_password_hash")
+        if not username or not pw_hash:
+            return None
+        return username, pw_hash
+
+    def seed_default_groups_if_empty(self, env_settings: Settings) -> None:
+        if self.is_setup_complete():
+            return
+        with self._lock, self._connect() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM groups").fetchone()[0]
+            if count > 0:
+                return
+            notify_set = set(env_settings.notify_action_groups)
+            for idx, (slug, name) in enumerate(env_settings.groups.items()):
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO groups (slug, name, notify_action, sort_order)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (slug, name, 1 if slug in notify_set else 0, idx),
+                )
+            conn.commit()
+
+    def get_all_runtime_config(self, env_settings: Settings) -> RuntimeConfig:
+        """Build effective runtime config by overlaying DB settings onto env defaults."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT key, value, encrypted FROM app_config").fetchall()
+            group_rows = conn.execute(
+                "SELECT slug, name, notify_action, sort_order FROM groups ORDER BY sort_order, slug"
+            ).fetchall()
+
+        cfg_map: dict[str, str] = {}
+        for row in rows:
+            raw = str(row["value"])
+            cfg_map[row["key"]] = self.secret_box.decrypt(raw) if row["encrypted"] else raw
+
+        def pick(key: str, env_default: str) -> str:
+            return cfg_map[key] if key in cfg_map else env_default
+
+        def pick_bool(key: str, env_default: bool) -> bool:
+            if key not in cfg_map:
+                return env_default
+            return cfg_map[key].lower() in ("true", "1", "yes", "on")
+
+        def pick_int(key: str, env_default: int) -> int:
+            if key not in cfg_map:
+                return env_default
+            try:
+                return max(5, int(cfg_map[key]))
+            except ValueError:
+                return env_default
+
+        notify_services_raw = pick("ha_notify_services", env_settings.ha_notify_services_raw)
+        ignore_ips_raw = pick("ignore_ips", env_settings.ignore_ips_raw)
+        groups = [
+            {
+                "slug": r["slug"],
+                "name": r["name"],
+                "notify_action": bool(r["notify_action"]),
+                "sort_order": r["sort_order"],
+            }
+            for r in group_rows
+        ]
+
+        return RuntimeConfig(
+            setup_complete=cfg_map.get("setup_complete", "false").lower() == "true",
+            adguard_url=pick("adguard_url", env_settings.adguard_url).strip(),
+            adguard_username=pick("adguard_username", env_settings.adguard_username).strip(),
+            adguard_password=pick("adguard_password", env_settings.adguard_password),
+            ha_url=pick("ha_url", env_settings.ha_url).strip(),
+            ha_token=pick("ha_token", env_settings.ha_token).strip(),
+            ha_notify_services=[s.strip() for s in notify_services_raw.split(",") if s.strip()],
+            poll_interval_seconds=pick_int(
+                "poll_interval_seconds",
+                env_settings.poll_interval_seconds,
+            ),
+            auto_create_clients=pick_bool("auto_create_clients", env_settings.auto_create_clients),
+            ignore_ips={ip.strip() for ip in ignore_ips_raw.split(",") if ip.strip()},
+            notify_include_flag=pick_bool("notify_include_flag", env_settings.notify_include_flag),
+            api_key=pick("api_key", env_settings.guardian_api_token).strip(),
+            tz=env_settings.tz,
+            groups=groups,
+        )
+
+    # ------------------------------------------------------------------
+    # Group CRUD
+    # ------------------------------------------------------------------
+    def list_groups(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT slug, name, notify_action, sort_order FROM groups ORDER BY sort_order, slug"
+            ).fetchall()
+        return [
+            {
+                "slug": r["slug"],
+                "name": r["name"],
+                "notify_action": bool(r["notify_action"]),
+                "sort_order": r["sort_order"],
+            }
+            for r in rows
+        ]
+
+    def get_group(self, slug: str) -> dict[str, Any] | None:
+        cleaned = slug.strip().lower()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT slug, name, notify_action, sort_order FROM groups WHERE slug = ?",
+                (cleaned,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "slug": row["slug"],
+            "name": row["name"],
+            "notify_action": bool(row["notify_action"]),
+            "sort_order": row["sort_order"],
+        }
+
+    def create_group(
+        self,
+        slug: str,
+        name: str,
+        *,
+        notify_action: bool = False,
+        sort_order: int | None = None,
+    ) -> dict[str, Any]:
+        valid_slug = validate_slug(slug)
+        cleaned_name = name.strip()
+        if not cleaned_name:
+            raise ValueError("Group name cannot be empty.")
+
+        with self._lock, self._connect() as conn:
+            if sort_order is None:
+                max_order = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), -1) FROM groups"
+                ).fetchone()[0]
+                sort_order = int(max_order) + 1
+            conn.execute(
+                """
+                INSERT INTO groups (slug, name, notify_action, sort_order)
+                VALUES (?, ?, ?, ?)
+                """,
+                (valid_slug, cleaned_name, 1 if notify_action else 0, sort_order),
+            )
+            conn.commit()
+        return {
+            "slug": valid_slug,
+            "name": cleaned_name,
+            "notify_action": notify_action,
+            "sort_order": sort_order,
+        }
+
+    def update_group(
+        self,
+        slug: str,
+        *,
+        name: str | None = None,
+        notify_action: bool | None = None,
+        sort_order: int | None = None,
+    ) -> dict[str, Any] | None:
+        cleaned_slug = slug.strip().lower()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT slug, name, notify_action, sort_order FROM groups WHERE slug = ?",
+                (cleaned_slug,),
+            ).fetchone()
+            if existing is None:
+                return None
+            new_name = name.strip() if name is not None else existing["name"]
+            if not new_name:
+                raise ValueError("Group name cannot be empty.")
+            new_notify = (
+                (1 if notify_action else 0)
+                if notify_action is not None
+                else existing["notify_action"]
+            )
+            new_order = sort_order if sort_order is not None else existing["sort_order"]
+            conn.execute(
+                """
+                UPDATE groups
+                SET name = ?, notify_action = ?, sort_order = ?
+                WHERE slug = ?
+                """,
+                (new_name, new_notify, new_order, cleaned_slug),
+            )
+            conn.commit()
+        return {
+            "slug": cleaned_slug,
+            "name": new_name,
+            "notify_action": bool(new_notify),
+            "sort_order": new_order,
+        }
+
+    def delete_group(self, slug: str) -> bool:
+        cleaned = slug.strip().lower()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM groups WHERE slug = ?", (cleaned,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def replace_groups(self, groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Atomically replace the entire managed groups table (used by Setup Wizard)."""
+        normalized: list[tuple[str, str, int, int]] = []
+        seen_slugs: set[str] = set()
+        seen_names: set[str] = set()
+        for idx, grp in enumerate(groups):
+            slug = validate_slug(str(grp.get("slug") or ""))
+            name = str(grp.get("name") or "").strip()
+            if not name:
+                raise ValueError("Group name cannot be empty.")
+            if slug in seen_slugs:
+                raise ValueError(f"Duplicate group slug: {slug}")
+            if name.lower() in seen_names:
+                raise ValueError(f"Duplicate group name: {name}")
+            seen_slugs.add(slug)
+            seen_names.add(name.lower())
+            notify_action = 1 if grp.get("notify_action") else 0
+            normalized.append((slug, name, notify_action, idx))
+
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM groups")
+            conn.executemany(
+                """
+                INSERT INTO groups (slug, name, notify_action, sort_order)
+                VALUES (?, ?, ?, ?)
+                """,
+                normalized,
+            )
+            conn.commit()
+        return self.list_groups()
+
+    # ------------------------------------------------------------------
+    # Devices
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        try:
+            domains = json.loads(data.get("sample_domains") or "[]")
+            data["sample_domains"] = domains if isinstance(domains, list) else []
+        except json.JSONDecodeError:
+            data["sample_domains"] = []
+        return data
+
+    def upsert_seen_device(
+        self,
+        ip: str,
+        hostname: str | None = None,
+        source: str | None = None,
+        sample_domains: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Insert a newly discovered unknown device or refresh an existing record."""
+        now = _utcnow_iso()
+        new_domains = [d for d in (sample_domains or []) if d]
+
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()
+            if existing is None:
+                conn.execute(
+                    """
+                    INSERT INTO devices (
+                        ip, hostname, source, sample_domains, status,
+                        assigned_group, first_seen, last_seen, notified_at, seen_count
+                    ) VALUES (?, ?, ?, ?, 'pending', NULL, ?, ?, NULL, 1)
+                    """,
+                    (ip, hostname, source, json.dumps(new_domains[:5]), now, now),
+                )
+            else:
+                merged_domains: list[str] = []
+                for dom in new_domains:
+                    if dom not in merged_domains:
+                        merged_domains.append(dom)
+                try:
+                    prev_domains = json.loads(existing["sample_domains"] or "[]")
+                except json.JSONDecodeError:
+                    prev_domains = []
+                for dom in prev_domains:
+                    if dom and dom not in merged_domains:
+                        merged_domains.append(dom)
+                merged_domains = merged_domains[:5]
+
+                status = existing["status"]
+                assigned_group = existing["assigned_group"]
+                notified_at = existing["notified_at"]
+                if status == "assigned":
+                    status = "pending"
+                    assigned_group = None
+                    notified_at = None
+
+                conn.execute(
+                    """
+                    UPDATE devices
+                    SET hostname = COALESCE(NULLIF(?, ''), hostname),
+                        source = COALESCE(NULLIF(?, ''), source),
+                        sample_domains = ?,
+                        status = ?,
+                        assigned_group = ?,
+                        last_seen = ?,
+                        notified_at = ?,
+                        seen_count = seen_count + 1
+                    WHERE ip = ?
+                    """,
+                    (
+                        hostname or "",
+                        source or "",
+                        json.dumps(merged_domains),
+                        status,
+                        assigned_group,
+                        now,
+                        notified_at,
+                        ip,
+                    ),
+                )
+            conn.commit()
+            row = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()
+            assert row is not None
+            return self._row_to_dict(row)
+
+    def get_device(self, ip: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()
+            return self._row_to_dict(row) if row is not None else None
+
+    def list_devices(self, status: str | None = None) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM devices WHERE status = ? ORDER BY last_seen DESC",
+                    (status,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM devices ORDER BY last_seen DESC"
+                ).fetchall()
+            return [self._row_to_dict(r) for r in rows]
+
+    def mark_notified(self, ip: str) -> None:
+        now = _utcnow_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE devices SET notified_at = ? WHERE ip = ?",
+                (now, ip),
+            )
+            conn.commit()
+
+    def set_status(
+        self,
+        ip: str,
+        status: str,
+        assigned_group: str | None = None,
+    ) -> dict[str, Any]:
+        if status not in VALID_STATUSES:
+            raise ValueError(f"Unsupported status: {status}")
+        now = _utcnow_iso()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()
+            if existing is None:
+                conn.execute(
+                    """
+                    INSERT INTO devices (
+                        ip, hostname, source, sample_domains, status,
+                        assigned_group, first_seen, last_seen, notified_at, seen_count
+                    ) VALUES (?, NULL, 'manual', '[]', ?, ?, ?, ?, NULL, 1)
+                    """,
+                    (ip, status, assigned_group, now, now),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE devices
+                    SET status = ?,
+                        assigned_group = ?,
+                        last_seen = ?
+                    WHERE ip = ?
+                    """,
+                    (status, assigned_group, now, ip),
+                )
+            conn.commit()
+            row = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()
+            assert row is not None
+            return self._row_to_dict(row)
+
+    def reconcile_assigned(self, ip: str, group_name: str) -> dict[str, Any] | None:
+        """Mark a previously pending/flagged device as assigned if matched in AdGuard."""
+        now = _utcnow_iso()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()
+            if existing is None:
+                return None
+            if existing["status"] == "assigned" and existing["assigned_group"] == group_name:
+                return self._row_to_dict(existing)
+            if existing["status"] == "ignored":
+                return self._row_to_dict(existing)
+            conn.execute(
+                """
+                UPDATE devices
+                SET status = 'assigned',
+                    assigned_group = ?,
+                    last_seen = ?
+                WHERE ip = ?
+                """,
+                (group_name, now, ip),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()
+            return self._row_to_dict(row) if row is not None else None
