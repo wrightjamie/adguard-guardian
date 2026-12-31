@@ -50,7 +50,7 @@ async def test_auth_rejects_missing_and_invalid_token(tmp_path: Path) -> None:
         ).status_code == 401
         ok = await client.get("/api/v1/status", headers=AUTH)
         assert ok.status_code == 200
-        assert ok.json()["auth_enabled"] is True
+        assert "counts" in ok.json() and "groups" in ok.json()
 
 
 @respx.mock

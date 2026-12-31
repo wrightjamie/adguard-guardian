@@ -9,9 +9,11 @@ services:
     environment:
       - TZ=${TZ:-Europe/Dublin}
       - DATA_DIR=/app/data
-      - ADGUARD_URL=${ADGUARD_URL}
-      - ADGUARD_USERNAME=${ADGUARD_USERNAME}
-      - ADGUARD_PASSWORD=${ADGUARD_PASSWORD}
+      # All settings below are optional — configure everything in the first-run Setup Wizard at :8086
+      - GUARDIAN_MASTER_KEY=${GUARDIAN_MASTER_KEY:-}
+      - ADGUARD_URL=${ADGUARD_URL:-}
+      - ADGUARD_USERNAME=${ADGUARD_USERNAME:-}
+      - ADGUARD_PASSWORD=${ADGUARD_PASSWORD:-}
       - HA_URL=${HA_URL:-}
       - HA_TOKEN=${HA_TOKEN:-}
       - HA_NOTIFY_SERVICES=${HA_NOTIFY_SERVICES:-}

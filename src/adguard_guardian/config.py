@@ -18,7 +18,9 @@ class Settings(BaseSettings):
         populate_by_name=True,
     )
 
-    adguard_url: str = Field(default="http://192.168.1.10:9080", alias="ADGUARD_URL")
+    guardian_master_key: str = Field(default="", alias="GUARDIAN_MASTER_KEY")
+
+    adguard_url: str = Field(default="", alias="ADGUARD_URL")
     adguard_username: str = Field(default="", alias="ADGUARD_USERNAME")
     adguard_password: str = Field(default="", alias="ADGUARD_PASSWORD")
 

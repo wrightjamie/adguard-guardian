@@ -73,6 +73,23 @@ class AdGuardClient:
         self._lock = asyncio.Lock()
         self._external_client = http_client
 
+    def reconfigure(
+        self,
+        *,
+        base_url: str,
+        username: str,
+        password: str,
+        auto_create_clients: bool,
+        timezone: str | None = None,
+    ) -> None:
+        """Apply updated connection settings live without restarting."""
+        self.base_url = base_url.rstrip("/")
+        self.username = username
+        self.password = password
+        self.auto_create_clients = auto_create_clients
+        if timezone:
+            self.timezone = timezone
+
     def _build_client(self) -> httpx.AsyncClient:
         auth = (
             httpx.BasicAuth(self.username, self.password)
@@ -93,6 +110,9 @@ class AdGuardClient:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> httpx.Response:
+        if not self.base_url:
+            raise AdGuardError("AdGuard Home URL is not configured yet.")
+
         async def _send(client: httpx.AsyncClient) -> httpx.Response:
             response = await client.request(method, path, params=params, json=json_body)
             if response.status_code >= 400:
@@ -108,6 +128,39 @@ class AdGuardClient:
                 return await _send(client)
         except httpx.HTTPError as exc:
             raise AdGuardError(f"AdGuard API request error on {method} {path}: {exc}") from exc
+
+    async def test_connection(
+        self,
+        url: str,
+        username: str = "",
+        password: str = "",
+    ) -> dict[str, Any]:
+        """Validate AdGuard credentials against ``GET /control/clients``."""
+        target = url.strip().rstrip("/")
+        if not target:
+            raise AdGuardError("AdGuard Home URL is required.")
+        auth = httpx.BasicAuth(username, password) if username or password else None
+        try:
+            async with httpx.AsyncClient(base_url=target, auth=auth, timeout=self.timeout) as c:
+                resp = await c.get("/control/clients")
+                if resp.status_code == 401:
+                    raise AdGuardError("Authentication failed (401): check username and password.")
+                if resp.status_code >= 400:
+                    raise AdGuardError(
+                        f"AdGuard returned HTTP {resp.status_code}: {resp.text[:200]}"
+                    )
+                data = resp.json()
+        except httpx.HTTPError as exc:
+            raise AdGuardError(f"Could not reach AdGuard Home: {exc}") from exc
+        except ValueError as exc:
+            raise AdGuardError("Unexpected non-JSON response from AdGuard Home.") from exc
+
+        clients = data.get("clients") or []
+        return {
+            "ok": True,
+            "client_count": len(clients),
+            "existing_clients": [str(item.get("name") or "") for item in clients if item.get("name")],
+        }
 
     async def get_clients(self) -> dict[str, Any]:
         """Fetch persistent and auto-discovered clients from AdGuard Home."""
@@ -188,11 +241,7 @@ class AdGuardClient:
         *,
         move_from_other_groups: bool = True,
     ) -> dict[str, Any]:
-        """Append ``ip`` to ``group_name`` via locked read-modify-write.
-
-        Preserves all unrelated client fields and optionally removes ``ip`` from
-        another persistent client if that client has more than one identifier.
-        """
+        """Append ``ip`` to ``group_name`` via locked read-modify-write."""
         cleaned_ip = ip.strip()
         warnings: list[str] = []
 

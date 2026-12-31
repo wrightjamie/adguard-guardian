@@ -1,5 +1,3 @@
-const TOKEN_KEY = "adguard_guardian_token";
-
 const SERVICE_PRESETS = [
   { id: "youtube", label: "YouTube", services: ["youtube"] },
   {
@@ -20,26 +18,42 @@ const state = {
   groups: [],
   configuredGroups: [],
   devices: [],
-  pendingConfirm: null,
+  wizardGroups: [],
+  discoveredAdguardClients: [],
+  editingGroupSlug: null,
+  pendingConfirmAction: null,
   toastTimer: null,
 };
 
 const statusSummaryEl = document.getElementById("status-summary");
+const topbarActionsEl = document.getElementById("topbar-actions");
 const alertBannerEl = document.getElementById("alert-banner");
+const toastEl = document.getElementById("toast");
+
+const viewSetup = document.getElementById("view-setup");
+const viewLogin = document.getElementById("view-login");
+const viewApp = document.getElementById("view-app");
+
 const devicesTbodyEl = document.getElementById("devices-tbody");
 const groupsGridEl = document.getElementById("groups-grid");
 const countActiveEl = document.getElementById("count-active");
 const countFlaggedEl = document.getElementById("count-flagged");
-const scanBtn = document.getElementById("scan-btn");
-const tokenBtn = document.getElementById("token-btn");
-const refreshGroupsBtn = document.getElementById("refresh-groups-btn");
-const tokenDialog = document.getElementById("token-dialog");
-const tokenInput = document.getElementById("token-input");
-const confirmDialog = document.getElementById("confirm-dialog");
-const confirmMessageEl = document.getElementById("confirm-dialog-message");
-const toastEl = document.getElementById("toast");
 
-// Progressive light-dismiss fallback for browsers lacking <dialog closedby="any"> (e.g. Safari)
+const scanBtn = document.getElementById("scan-btn");
+const logoutBtn = document.getElementById("logout-btn");
+
+const groupDialog = document.getElementById("group-dialog");
+const groupDialogTitle = document.getElementById("group-dialog-title");
+const grpSlugInput = document.getElementById("grp-slug");
+const grpNameInput = document.getElementById("grp-name");
+const grpNotifyInput = document.getElementById("grp-notify");
+
+const confirmDialog = document.getElementById("confirm-dialog");
+const confirmTitleEl = document.getElementById("confirm-dialog-title");
+const confirmMessageEl = document.getElementById("confirm-dialog-message");
+const confirmOkBtn = document.getElementById("confirm-dialog-ok");
+
+// Progressive light-dismiss fallback for browsers lacking <dialog closedby="any">
 if (!("closedBy" in HTMLDialogElement.prototype)) {
   const outside = (e, dialog) => {
     const r = dialog.getBoundingClientRect();
@@ -56,24 +70,11 @@ if (!("closedBy" in HTMLDialogElement.prototype)) {
   }
 }
 
-function getToken() {
-  try {
-    return localStorage.getItem(TOKEN_KEY) || "";
-  } catch {
-    return "";
-  }
-}
-
-function setToken(token) {
-  try {
-    if (token) {
-      localStorage.setItem(TOKEN_KEY, token);
-    } else {
-      localStorage.removeItem(TOKEN_KEY);
-    }
-  } catch {
-    // ignore storage failures
-  }
+function makeEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined && text !== null) el.textContent = String(text);
+  return el;
 }
 
 function showToast(message) {
@@ -85,41 +86,14 @@ function showToast(message) {
   }, 3200);
 }
 
-function showAlert(message) {
+function showAlert(el, message) {
   if (!message) {
-    alertBannerEl.hidden = true;
-    alertBannerEl.textContent = "";
+    el.hidden = true;
+    el.textContent = "";
     return;
   }
-  alertBannerEl.textContent = message;
-  alertBannerEl.hidden = false;
-}
-
-async function apiFetch(path, options = {}) {
-  const headers = new Headers(options.headers || {});
-  const token = getToken();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  if (options.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  const resp = await fetch(path, { ...options, headers });
-  if (resp.status === 401) {
-    tokenBtn.hidden = false;
-    if (!tokenDialog.open) {
-      tokenInput.value = getToken();
-      tokenDialog.showModal();
-    }
-    throw new Error("API token required or invalid.");
-  }
-
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new Error(data.detail || `Request failed (${resp.status})`);
-  }
-  return data;
+  el.textContent = message;
+  el.hidden = false;
 }
 
 function formatTime(iso) {
@@ -134,13 +108,423 @@ function formatTime(iso) {
   });
 }
 
-function makeEl(tag, className, text) {
-  const el = document.createElement(tag);
-  if (className) el.className = className;
-  if (text !== undefined && text !== null) el.textContent = String(text);
-  return el;
+function slugify(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/'/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
 }
 
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("Copied to clipboard");
+  } catch {
+    showToast("Select and copy manually");
+  }
+}
+
+async function apiFetch(path, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (options.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const resp = await fetch(path, {
+    credentials: "same-origin",
+    ...options,
+    headers,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (resp.status === 401 && !path.startsWith("/api/v1/auth/login") && !path.startsWith("/api/v1/auth/password")) {
+    await boot();
+    throw new Error(data.detail || "Please sign in again.");
+  }
+  if (!resp.ok) {
+    throw new Error(data.detail || `Request failed (${resp.status})`);
+  }
+  return data;
+}
+
+function openConfirm({ title, message, confirmLabel = "Confirm", onConfirm }) {
+  confirmTitleEl.textContent = title;
+  confirmMessageEl.textContent = message;
+  confirmOkBtn.textContent = confirmLabel;
+  state.pendingConfirmAction = onConfirm;
+  confirmDialog.showModal();
+}
+
+confirmDialog.addEventListener("close", async () => {
+  const choice = confirmDialog.returnValue;
+  confirmDialog.returnValue = "";
+  const action = state.pendingConfirmAction;
+  state.pendingConfirmAction = null;
+  if (choice === "confirm" && typeof action === "function") {
+    await action();
+  }
+});
+
+// Show / hide password buttons
+for (const btn of document.querySelectorAll("[data-toggle-pw]")) {
+  btn.addEventListener("click", () => {
+    const input = document.getElementById(btn.dataset.togglePw);
+    if (!input) return;
+    const isHidden = input.type === "password";
+    input.type = isHidden ? "text" : "password";
+    btn.textContent = isHidden ? "Hide" : "Show";
+  });
+}
+
+// ======================================================================
+// View Switching & Boot
+// ======================================================================
+function showView(mode) {
+  viewSetup.hidden = mode !== "setup";
+  viewLogin.hidden = mode !== "login";
+  viewApp.hidden = mode !== "app";
+  topbarActionsEl.hidden = mode !== "app";
+  showAlert(alertBannerEl, "");
+}
+
+async function boot() {
+  try {
+    const auth = await fetch("/api/v1/auth/status", { credentials: "same-origin" }).then((r) =>
+      r.json(),
+    );
+    if (!auth.setup_complete) {
+      statusSummaryEl.textContent = "First-run setup required";
+      showView("setup");
+      await initSetupWizard();
+      return;
+    }
+    if (!auth.authenticated) {
+      statusSummaryEl.textContent = "Signed out";
+      showView("login");
+      return;
+    }
+    showView("app");
+    await Promise.all([loadDashboard(), loadSettings()]);
+  } catch (err) {
+    statusSummaryEl.textContent = "Disconnected";
+    showAlert(alertBannerEl, err.message);
+  }
+}
+
+// ======================================================================
+// Tabs (accessible tablist + keyboard arrows + beforematch)
+// ======================================================================
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+const panels = [...document.querySelectorAll('[role="tabpanel"]')];
+
+function selectTab(targetTab, { focus = false } = {}) {
+  for (const tab of tabs) {
+    const active = tab === targetTab;
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+  }
+  for (const panel of panels) {
+    const match = panel.getAttribute("aria-labelledby") === targetTab.id;
+    if (match) {
+      panel.hidden = false;
+      panel.tabIndex = 0;
+    } else {
+      panel.hidden = "until-found";
+      panel.removeAttribute("tabindex");
+    }
+  }
+  targetTab.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (focus) targetTab.focus();
+}
+
+tabs.forEach((tab, idx) => {
+  tab.tabIndex = idx === 0 ? 0 : -1;
+  tab.addEventListener("click", () => selectTab(tab));
+  tab.addEventListener("keydown", (e) => {
+    let nextIdx = -1;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = tabs.length - 1;
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      selectTab(tabs[nextIdx], { focus: true });
+    }
+  });
+});
+
+for (const panel of panels) {
+  panel.addEventListener("beforematch", () => {
+    const owner = document.getElementById(panel.getAttribute("aria-labelledby"));
+    if (owner) selectTab(owner);
+  });
+}
+
+// ======================================================================
+// Setup Wizard
+// ======================================================================
+function setWizardStep(stepNum) {
+  const errEl = document.getElementById("setup-error");
+  showAlert(errEl, "");
+  for (const el of document.querySelectorAll("[data-wizard-step]")) {
+    el.hidden = Number(el.dataset.wizardStep) !== stepNum;
+  }
+  document.getElementById("setup-complete-view").hidden = stepNum !== 5;
+  for (const li of document.querySelectorAll("[data-step-indicator]")) {
+    const n = Number(li.dataset.stepIndicator);
+    li.classList.toggle("done", n < stepNum);
+    if (n === stepNum) {
+      li.setAttribute("aria-current", "step");
+    } else {
+      li.removeAttribute("aria-current");
+    }
+  }
+}
+
+function renderWizardGroups() {
+  const container = document.getElementById("setup-groups-list");
+  container.textContent = "";
+  state.wizardGroups.forEach((grp, idx) => {
+    const row = makeEl("div", "wizard-group-row");
+
+    const slugInput = document.createElement("input");
+    slugInput.type = "text";
+    slugInput.value = grp.slug;
+    slugInput.placeholder = "slug";
+    slugInput.setAttribute("aria-label", `Group ${idx + 1} slug`);
+    slugInput.addEventListener("input", () => {
+      state.wizardGroups[idx].slug = slugInput.value;
+    });
+
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.value = grp.name;
+    nameInput.placeholder = "AdGuard client name";
+    nameInput.setAttribute("aria-label", `Group ${idx + 1} AdGuard client name`);
+    nameInput.addEventListener("input", () => {
+      state.wizardGroups[idx].name = nameInput.value;
+    });
+
+    const notifyLabel = makeEl("label", "checkbox-row");
+    const notifyCb = document.createElement("input");
+    notifyCb.type = "checkbox";
+    notifyCb.checked = Boolean(grp.notify_action);
+    notifyCb.addEventListener("change", () => {
+      state.wizardGroups[idx].notify_action = notifyCb.checked;
+    });
+    notifyLabel.append(notifyCb, document.createTextNode("Push"));
+
+    const removeBtn = makeEl("button", "btn btn-sm", "Remove");
+    removeBtn.type = "button";
+    removeBtn.addEventListener("click", () => {
+      state.wizardGroups.splice(idx, 1);
+      renderWizardGroups();
+    });
+
+    row.append(slugInput, nameInput, notifyLabel, removeBtn);
+    container.append(row);
+  });
+}
+
+async function initSetupWizard() {
+  try {
+    const defaults = await apiFetch("/api/v1/setup/defaults");
+    document.getElementById("setup-ag-url").value = defaults.adguard_url || "";
+    document.getElementById("setup-ag-user").value = defaults.adguard_username || "";
+    document.getElementById("setup-ha-url").value = defaults.ha_url || "";
+    document.getElementById("setup-ha-services").value = defaults.ha_notify_services || "";
+    document.getElementById("setup-include-flag").checked = defaults.notify_include_flag !== false;
+    state.wizardGroups = (defaults.groups || []).map((g) => ({
+      slug: g.slug,
+      name: g.name,
+      notify_action: Boolean(g.notify_action),
+    }));
+    renderWizardGroups();
+  } catch (err) {
+    showAlert(document.getElementById("setup-error"), err.message);
+  }
+  setWizardStep(1);
+}
+
+document.getElementById("setup-step-1").addEventListener("submit", (e) => {
+  e.preventDefault();
+  setWizardStep(2);
+});
+
+document.getElementById("setup-step-2").addEventListener("submit", (e) => {
+  e.preventDefault();
+  setWizardStep(3);
+});
+
+document.getElementById("setup-step-3").addEventListener("submit", (e) => {
+  e.preventDefault();
+  setWizardStep(4);
+});
+
+for (const btn of document.querySelectorAll("[data-wizard-back]")) {
+  btn.addEventListener("click", () => setWizardStep(Number(btn.dataset.wizardBack)));
+}
+for (const btn of document.querySelectorAll("[data-wizard-skip]")) {
+  btn.addEventListener("click", () => setWizardStep(Number(btn.dataset.wizardSkip)));
+}
+
+document.getElementById("setup-test-ag-btn").addEventListener("click", async () => {
+  const statusEl = document.getElementById("setup-ag-status");
+  const importWrap = document.getElementById("setup-ag-import-wrap");
+  const clientsEl = document.getElementById("setup-ag-clients");
+  statusEl.textContent = "Testing…";
+  importWrap.hidden = true;
+  try {
+    const res = await apiFetch("/api/v1/setup/test-adguard", {
+      method: "POST",
+      body: JSON.stringify({
+        adguard_url: document.getElementById("setup-ag-url").value.trim(),
+        adguard_username: document.getElementById("setup-ag-user").value.trim(),
+        adguard_password: document.getElementById("setup-ag-pw").value,
+      }),
+    });
+    if (res.ok) {
+      statusEl.textContent = `Connected! Found ${res.client_count} persistent client(s).`;
+      state.discoveredAdguardClients = res.existing_clients || [];
+      if (state.discoveredAdguardClients.length > 0) {
+        clientsEl.textContent = "";
+        for (const name of state.discoveredAdguardClients) {
+          clientsEl.append(makeEl("span", "chip", name));
+        }
+        importWrap.hidden = false;
+      }
+    } else {
+      statusEl.textContent = `Failed: ${res.detail || "Check URL and credentials"}`;
+    }
+  } catch (err) {
+    statusEl.textContent = `Failed: ${err.message}`;
+  }
+});
+
+document.getElementById("setup-import-clients-btn").addEventListener("click", () => {
+  const existingNames = new Set(state.wizardGroups.map((g) => g.name.toLowerCase()));
+  const existingSlugs = new Set(state.wizardGroups.map((g) => g.slug.toLowerCase()));
+  let added = 0;
+  for (const name of state.discoveredAdguardClients) {
+    if (existingNames.has(name.toLowerCase())) continue;
+    let slug = slugify(name) || "group";
+    while (existingSlugs.has(slug)) slug = `${slug}-2`;
+    state.wizardGroups.push({ slug, name, notify_action: false });
+    existingNames.add(name.toLowerCase());
+    existingSlugs.add(slug);
+    added += 1;
+  }
+  renderWizardGroups();
+  showToast(added > 0 ? `Imported ${added} AdGuard client(s)` : "All clients already listed");
+});
+
+document.getElementById("setup-test-ha-btn").addEventListener("click", async () => {
+  const statusEl = document.getElementById("setup-ha-status");
+  statusEl.textContent = "Sending…";
+  try {
+    const res = await apiFetch("/api/v1/setup/test-ha", {
+      method: "POST",
+      body: JSON.stringify({
+        ha_url: document.getElementById("setup-ha-url").value.trim(),
+        ha_token: document.getElementById("setup-ha-token").value.trim(),
+        ha_notify_services: document.getElementById("setup-ha-services").value.trim(),
+      }),
+    });
+    if (res.ok) {
+      statusEl.textContent = `Sent to ${(res.sent || []).join(", ")}!`;
+    } else {
+      statusEl.textContent = `Failed: ${(res.errors || []).join("; ") || res.detail || "Check URL/token"}`;
+    }
+  } catch (err) {
+    statusEl.textContent = `Failed: ${err.message}`;
+  }
+});
+
+document.getElementById("setup-add-group-btn").addEventListener("click", () => {
+  state.wizardGroups.push({ slug: "", name: "", notify_action: false });
+  renderWizardGroups();
+});
+
+document.getElementById("setup-step-4").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = document.getElementById("setup-error");
+  showAlert(errEl, "");
+  const finishBtn = document.getElementById("setup-finish-btn");
+  finishBtn.disabled = true;
+  try {
+    const cleanedGroups = state.wizardGroups
+      .filter((g) => g.slug.trim() && g.name.trim())
+      .map((g) => ({
+        slug: g.slug.trim().toLowerCase(),
+        name: g.name.trim(),
+        notify_action: Boolean(g.notify_action),
+      }));
+    const res = await apiFetch("/api/v1/setup/complete", {
+      method: "POST",
+      body: JSON.stringify({
+        admin_username: document.getElementById("setup-username").value.trim(),
+        admin_password: document.getElementById("setup-password").value,
+        adguard_url: document.getElementById("setup-ag-url").value.trim(),
+        adguard_username: document.getElementById("setup-ag-user").value.trim(),
+        adguard_password: document.getElementById("setup-ag-pw").value,
+        ha_url: document.getElementById("setup-ha-url").value.trim(),
+        ha_token: document.getElementById("setup-ha-token").value.trim(),
+        ha_notify_services: document.getElementById("setup-ha-services").value.trim(),
+        notify_include_flag: document.getElementById("setup-include-flag").checked,
+        groups: cleanedGroups,
+      }),
+    });
+    document.getElementById("setup-ha-secret-line").textContent = res.ha_secret_line;
+    setWizardStep(5);
+    statusSummaryEl.textContent = "Setup complete";
+  } catch (err) {
+    showAlert(errEl, err.message);
+  } finally {
+    finishBtn.disabled = false;
+  }
+});
+
+document.getElementById("setup-copy-secret-btn").addEventListener("click", () => {
+  copyText(document.getElementById("setup-ha-secret-line").textContent);
+});
+
+document.getElementById("setup-open-dashboard-btn").addEventListener("click", async () => {
+  showView("app");
+  await Promise.all([loadDashboard(), loadSettings()]);
+});
+
+// ======================================================================
+// Admin Login & Logout
+// ======================================================================
+document.getElementById("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errEl = document.getElementById("login-error");
+  showAlert(errEl, "");
+  try {
+    await apiFetch("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({
+        username: document.getElementById("login-username").value.trim(),
+        password: document.getElementById("login-password").value,
+      }),
+    });
+    document.getElementById("login-password").value = "";
+    showView("app");
+    await Promise.all([loadDashboard(), loadSettings()]);
+  } catch (err) {
+    showAlert(errEl, err.message);
+  }
+});
+
+logoutBtn.addEventListener("click", async () => {
+  await fetch("/api/v1/auth/logout", { method: "POST", credentials: "same-origin" });
+  showView("login");
+  statusSummaryEl.textContent = "Signed out";
+});
+
+// ======================================================================
+// Devices & Groups Dashboard
+// ======================================================================
 function renderDevices() {
   const activeCount = state.devices.filter(
     (d) => d.status === "pending" || d.status === "flagged",
@@ -155,7 +539,6 @@ function renderDevices() {
   });
 
   devicesTbodyEl.textContent = "";
-
   if (filtered.length === 0) {
     const tr = document.createElement("tr");
     const td = makeEl("td", "empty-cell", "No devices in this view.");
@@ -196,12 +579,10 @@ function renderDevices() {
     }
     tr.append(dnsTd);
 
-    const seenTd = makeEl("td", null, formatTime(device.last_seen));
-    tr.append(seenTd);
+    tr.append(makeEl("td", null, formatTime(device.last_seen)));
 
     const actionsTd = document.createElement("td");
     const actionRow = makeEl("div", "action-row");
-
     for (const grp of state.configuredGroups) {
       const btn = makeEl("button", "btn btn-sm", grp.slug);
       btn.type = "button";
@@ -209,21 +590,18 @@ function renderDevices() {
       btn.addEventListener("click", () => classifyDevice(device.ip, "assign", grp.slug));
       actionRow.append(btn);
     }
-
     if (device.status !== "flagged") {
       const flagBtn = makeEl("button", "btn btn-sm", "Flag");
       flagBtn.type = "button";
       flagBtn.addEventListener("click", () => classifyDevice(device.ip, "flag"));
       actionRow.append(flagBtn);
     }
-
     if (device.status !== "ignored") {
       const ignoreBtn = makeEl("button", "btn btn-sm", "Ignore");
       ignoreBtn.type = "button";
       ignoreBtn.addEventListener("click", () => classifyDevice(device.ip, "ignore"));
       actionRow.append(ignoreBtn);
     }
-
     actionsTd.append(actionRow);
     tr.append(actionsTd);
     devicesTbodyEl.append(tr);
@@ -232,9 +610,8 @@ function renderDevices() {
 
 function renderGroups() {
   groupsGridEl.textContent = "";
-
   if (state.groups.length === 0) {
-    groupsGridEl.append(makeEl("p", "empty-cell", "No AdGuard groups found yet."));
+    groupsGridEl.append(makeEl("p", "empty-cell", "No groups yet. Click + Add Group to create one."));
     return;
   }
 
@@ -242,9 +619,16 @@ function renderGroups() {
     const card = makeEl("article", "group-card");
 
     const header = makeEl("div", "group-card-header");
-    header.append(makeEl("h3", null, group.name));
+    const titleWrap = document.createElement("div");
+    titleWrap.append(makeEl("h3", null, group.name));
     if (group.slug) {
-      header.append(makeEl("span", "group-slug", group.slug));
+      titleWrap.append(makeEl("span", "group-slug", group.slug));
+    } else {
+      titleWrap.append(makeEl("span", "group-slug", "unmanaged AdGuard client"));
+    }
+    header.append(titleWrap);
+    if (group.notify_action) {
+      header.append(makeEl("span", "badge badge-pending", "Push"));
     }
     card.append(header);
 
@@ -252,7 +636,7 @@ function renderGroups() {
     idsWrap.append(makeEl("p", "group-label", `Identifiers (${group.ids.length})`));
     if (!group.exists) {
       idsWrap.append(
-        makeEl("p", "muted", "Not created in AdGuard yet (will auto-create on first assign)."),
+        makeEl("p", "muted", "Not in AdGuard yet (auto-created on first device assign)."),
       );
     } else if (group.ids.length === 0) {
       idsWrap.append(makeEl("p", "muted", "No IPs assigned."));
@@ -264,7 +648,22 @@ function renderGroups() {
           const removeBtn = makeEl("button", "chip-remove", "×");
           removeBtn.type = "button";
           removeBtn.setAttribute("aria-label", `Remove ${ip} from ${group.name}`);
-          removeBtn.addEventListener("click", () => requestRemoveIp(group, ip));
+          removeBtn.addEventListener("click", () => {
+            openConfirm({
+              title: "Remove IP from group?",
+              message: `Remove ${ip} from "${group.name}"? If it appears again, Guardian will surface it as a new device.`,
+              confirmLabel: "Remove IP",
+              onConfirm: async () => {
+                const target = group.slug || group.name;
+                await apiFetch(
+                  `/api/v1/groups/${encodeURIComponent(target)}/ips/${encodeURIComponent(ip)}`,
+                  { method: "DELETE" },
+                );
+                showToast(`Removed ${ip} from ${group.name}`);
+                await loadDashboard();
+              },
+            });
+          });
           chip.append(removeBtn);
         }
         chipList.append(chip);
@@ -278,50 +677,113 @@ function renderGroups() {
       svcWrap.append(makeEl("p", "group-label", "Quick Blocked Services"));
       const toggles = makeEl("div", "service-toggles");
       const activeSet = new Set(group.blocked_services || []);
-
       for (const preset of SERVICE_PRESETS) {
         const allBlocked = preset.services.every((s) => activeSet.has(s));
         const btn = makeEl("button", "btn btn-sm toggle-btn", preset.label);
         btn.type = "button";
         btn.setAttribute("aria-pressed", String(allBlocked));
-        btn.title = allBlocked
-          ? `Unblock ${preset.label} for ${group.name}`
-          : `Block ${preset.label} for ${group.name}`;
         btn.addEventListener("click", () => toggleServicePreset(group, preset, allBlocked));
         toggles.append(btn);
       }
       svcWrap.append(toggles);
-
-      const extraCount = (group.blocked_services || []).length;
-      if (extraCount > 0) {
+      if ((group.blocked_services || []).length > 0) {
         svcWrap.append(
-          makeEl(
-            "p",
-            "muted",
-            `Active blocks: ${group.blocked_services.join(", ")}`,
-          ),
+          makeEl("p", "muted", `Active: ${group.blocked_services.join(", ")}`),
         );
       }
       card.append(svcWrap);
     }
 
+    const footer = makeEl("div", "group-card-footer");
+    if (group.configured) {
+      const editBtn = makeEl("button", "btn btn-sm", "Edit");
+      editBtn.type = "button";
+      editBtn.addEventListener("click", () => openGroupModal(group));
+      const delBtn = makeEl("button", "btn btn-sm", "Delete");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", () => {
+        openConfirm({
+          title: `Delete "${group.name}" from Guardian?`,
+          message:
+            "This removes the group from Guardian only. Your existing AdGuard Home persistent client stays untouched.",
+          confirmLabel: "Delete Group",
+          onConfirm: async () => {
+            await apiFetch(`/api/v1/groups/${encodeURIComponent(group.slug)}`, {
+              method: "DELETE",
+            });
+            showToast(`Removed group ${group.name}`);
+            await loadDashboard();
+          },
+        });
+      });
+      footer.append(editBtn, delBtn);
+    } else {
+      const importBtn = makeEl("button", "btn btn-sm btn-primary", "Manage in Guardian");
+      importBtn.type = "button";
+      importBtn.addEventListener("click", () =>
+        openGroupModal({ slug: slugify(group.name), name: group.name, notify_action: false }, true),
+      );
+      footer.append(importBtn);
+    }
+    card.append(footer);
+
     groupsGridEl.append(card);
   }
 }
 
-async function loadAll() {
-  showAlert("");
+function openGroupModal(group = null, isNew = false) {
+  const editing = Boolean(group && !isNew);
+  state.editingGroupSlug = editing ? group.slug : null;
+  groupDialogTitle.textContent = editing ? `Edit Group: ${group.name}` : "Add Group";
+  grpSlugInput.value = group?.slug || "";
+  grpSlugInput.disabled = editing;
+  grpNameInput.value = group?.name || "";
+  grpNotifyInput.checked = Boolean(group?.notify_action);
+  groupDialog.showModal();
+}
+
+document.getElementById("add-group-btn").addEventListener("click", () => openGroupModal(null));
+
+groupDialog.addEventListener("close", async () => {
+  const choice = groupDialog.returnValue;
+  groupDialog.returnValue = "";
+  if (choice !== "save") return;
   try {
-    const [statusData, devicesData, groupsData] = await Promise.all([
+    if (state.editingGroupSlug) {
+      await apiFetch(`/api/v1/groups/${encodeURIComponent(state.editingGroupSlug)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          name: grpNameInput.value.trim(),
+          notify_action: grpNotifyInput.checked,
+        }),
+      });
+      showToast("Group updated");
+    } else {
+      await apiFetch("/api/v1/groups", {
+        method: "POST",
+        body: JSON.stringify({
+          slug: grpSlugInput.value.trim().toLowerCase(),
+          name: grpNameInput.value.trim(),
+          notify_action: grpNotifyInput.checked,
+        }),
+      });
+      showToast("Group added");
+    }
+    await loadDashboard();
+  } catch (err) {
+    showAlert(alertBannerEl, err.message);
+  }
+});
+
+async function loadDashboard() {
+  showAlert(alertBannerEl, "");
+  try {
+    const [statusData, devicesData] = await Promise.all([
       apiFetch("/api/v1/status"),
       apiFetch("/api/v1/devices"),
-      apiFetch("/api/v1/groups"),
     ]);
-
     state.configuredGroups = statusData.groups || [];
     state.devices = devicesData.devices || [];
-    state.groups = groupsData.groups || [];
-    tokenBtn.hidden = !statusData.auth_enabled;
 
     const reach =
       statusData.adguard_reachable === true
@@ -333,16 +795,19 @@ async function loadAll() {
       ? `Last scan ${formatTime(statusData.last_poll_at)}`
       : "No scan yet";
     statusSummaryEl.textContent = `${reach} · ${lastPoll}`;
-
-    if (statusData.last_error) {
-      showAlert(statusData.last_error);
-    }
+    if (statusData.last_error) showAlert(alertBannerEl, statusData.last_error);
 
     renderDevices();
-    renderGroups();
+
+    try {
+      const groupsData = await apiFetch("/api/v1/groups");
+      state.groups = groupsData.groups || [];
+      renderGroups();
+    } catch (grpErr) {
+      showAlert(alertBannerEl, grpErr.message);
+    }
   } catch (err) {
-    statusSummaryEl.textContent = "Disconnected";
-    showAlert(err.message);
+    showAlert(alertBannerEl, err.message);
   }
 }
 
@@ -352,22 +817,18 @@ async function classifyDevice(ip, action, group) {
       method: "POST",
       body: JSON.stringify({ ip, action, group }),
     });
-    const label = action === "assign" ? `Assigned ${ip} to ${group}` : `Marked ${ip} as ${action}`;
-    showToast(label);
-    await loadAll();
+    showToast(action === "assign" ? `Assigned ${ip} to ${group}` : `Marked ${ip} as ${action}`);
+    await loadDashboard();
   } catch (err) {
-    showAlert(err.message);
+    showAlert(alertBannerEl, err.message);
   }
 }
 
 async function toggleServicePreset(group, preset, currentlyBlocked) {
   const next = new Set(group.blocked_services || []);
   for (const svc of preset.services) {
-    if (currentlyBlocked) {
-      next.delete(svc);
-    } else {
-      next.add(svc);
-    }
+    if (currentlyBlocked) next.delete(svc);
+    else next.add(svc);
   }
   const target = group.slug || group.name;
   try {
@@ -375,82 +836,34 @@ async function toggleServicePreset(group, preset, currentlyBlocked) {
       method: "POST",
       body: JSON.stringify({ services: [...next] }),
     });
-    showToast(
-      `${currentlyBlocked ? "Unblocked" : "Blocked"} ${preset.label} for ${group.name}`,
-    );
-    await loadAll();
+    showToast(`${currentlyBlocked ? "Unblocked" : "Blocked"} ${preset.label} for ${group.name}`);
+    await loadDashboard();
   } catch (err) {
-    showAlert(err.message);
+    showAlert(alertBannerEl, err.message);
   }
 }
-
-function requestRemoveIp(group, ip) {
-  state.pendingConfirm = { group, ip };
-  confirmMessageEl.textContent = `Remove ${ip} from "${group.name}"? If it appears on the network again, Guardian will surface it as a new device.`;
-  confirmDialog.showModal();
-}
-
-confirmDialog.addEventListener("close", async () => {
-  const choice = confirmDialog.returnValue;
-  confirmDialog.returnValue = "";
-  const pending = state.pendingConfirm;
-  state.pendingConfirm = null;
-
-  if (choice !== "confirm" || !pending) return;
-
-  const target = pending.group.slug || pending.group.name;
-  try {
-    await apiFetch(
-      `/api/v1/groups/${encodeURIComponent(target)}/ips/${encodeURIComponent(pending.ip)}`,
-      { method: "DELETE" },
-    );
-    showToast(`Removed ${pending.ip} from ${pending.group.name}`);
-    await loadAll();
-  } catch (err) {
-    showAlert(err.message);
-  }
-});
-
-tokenBtn.addEventListener("click", () => {
-  tokenInput.value = getToken();
-  tokenDialog.showModal();
-});
-
-tokenDialog.addEventListener("close", async () => {
-  const choice = tokenDialog.returnValue;
-  tokenDialog.returnValue = "";
-  if (choice === "save") {
-    setToken(tokenInput.value.trim());
-    await loadAll();
-  } else if (choice === "clear") {
-    setToken("");
-    showToast("Cleared saved API token");
-    await loadAll();
-  }
-});
 
 scanBtn.addEventListener("click", async () => {
   scanBtn.disabled = true;
   scanBtn.textContent = "Scanning…";
   try {
     const res = await apiFetch("/api/v1/poll", { method: "POST" });
-    if (res.error) {
-      showAlert(res.error);
-    } else {
+    if (res.error) showAlert(alertBannerEl, res.error);
+    else {
       showToast(
         `Scan complete: ${res.unknown_found} unknown, ${res.notifications_sent} alert(s) sent`,
       );
     }
-    await loadAll();
+    await loadDashboard();
   } catch (err) {
-    showAlert(err.message);
+    showAlert(alertBannerEl, err.message);
   } finally {
     scanBtn.disabled = false;
     scanBtn.textContent = "Scan Now";
   }
 });
 
-refreshGroupsBtn.addEventListener("click", () => loadAll());
+document.getElementById("refresh-groups-btn").addEventListener("click", () => loadDashboard());
 
 for (const btn of document.querySelectorAll("[data-filter]")) {
   btn.addEventListener("click", () => {
@@ -462,4 +875,173 @@ for (const btn of document.querySelectorAll("[data-filter]")) {
   });
 }
 
-loadAll();
+// ======================================================================
+// Settings Tab
+// ======================================================================
+async function loadSettings() {
+  try {
+    const s = await apiFetch("/api/v1/settings");
+    document.getElementById("set-ag-url").value = s.adguard_url || "";
+    document.getElementById("set-ag-user").value = s.adguard_username || "";
+    document.getElementById("set-ag-pw").value = "";
+    document.getElementById("set-ag-pw").placeholder = s.has_adguard_password
+      ? "Leave blank to keep saved password"
+      : "Enter AdGuard password";
+    document.getElementById("set-ha-url").value = s.ha_url || "";
+    document.getElementById("set-ha-token").value = "";
+    document.getElementById("set-ha-token").placeholder = s.has_ha_token
+      ? "Leave blank to keep saved token"
+      : "Enter HA long-lived token";
+    document.getElementById("set-ha-services").value = s.ha_notify_services || "";
+    document.getElementById("set-include-flag").checked = Boolean(s.notify_include_flag);
+    document.getElementById("set-poll-interval").value = String(s.poll_interval_seconds || 60);
+    document.getElementById("set-ignore-ips").value = s.ignore_ips || "";
+    document.getElementById("set-auto-create").checked = Boolean(s.auto_create_clients);
+    document.getElementById("set-key-preview").textContent = s.api_key_preview || "Not set";
+  } catch (err) {
+    showAlert(alertBannerEl, err.message);
+  }
+}
+
+document.getElementById("settings-ag-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const payload = {
+      adguard_url: document.getElementById("set-ag-url").value.trim(),
+      adguard_username: document.getElementById("set-ag-user").value.trim(),
+    };
+    const pw = document.getElementById("set-ag-pw").value;
+    if (pw) payload.adguard_password = pw;
+    await apiFetch("/api/v1/settings", { method: "PUT", body: JSON.stringify(payload) });
+    showToast("AdGuard settings saved");
+    await Promise.all([loadSettings(), loadDashboard()]);
+  } catch (err) {
+    showAlert(alertBannerEl, err.message);
+  }
+});
+
+document.getElementById("set-test-ag-btn").addEventListener("click", async () => {
+  const el = document.getElementById("set-ag-status");
+  el.textContent = "Testing…";
+  try {
+    const res = await apiFetch("/api/v1/settings/test-adguard", {
+      method: "POST",
+      body: JSON.stringify({
+        adguard_url: document.getElementById("set-ag-url").value.trim(),
+        adguard_username: document.getElementById("set-ag-user").value.trim(),
+        adguard_password: document.getElementById("set-ag-pw").value || undefined,
+      }),
+    });
+    el.textContent = res.ok
+      ? `Connected! ${res.client_count} persistent client(s).`
+      : `Failed: ${res.detail || "Check credentials"}`;
+  } catch (err) {
+    el.textContent = `Failed: ${err.message}`;
+  }
+});
+
+document.getElementById("settings-ha-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const payload = {
+      ha_url: document.getElementById("set-ha-url").value.trim(),
+      ha_notify_services: document.getElementById("set-ha-services").value.trim(),
+      notify_include_flag: document.getElementById("set-include-flag").checked,
+    };
+    const tok = document.getElementById("set-ha-token").value.trim();
+    if (tok) payload.ha_token = tok;
+    await apiFetch("/api/v1/settings", { method: "PUT", body: JSON.stringify(payload) });
+    showToast("Home Assistant settings saved");
+    await loadSettings();
+  } catch (err) {
+    showAlert(alertBannerEl, err.message);
+  }
+});
+
+document.getElementById("set-test-ha-btn").addEventListener("click", async () => {
+  const el = document.getElementById("set-ha-status");
+  el.textContent = "Sending…";
+  try {
+    const res = await apiFetch("/api/v1/settings/test-ha", {
+      method: "POST",
+      body: JSON.stringify({
+        ha_url: document.getElementById("set-ha-url").value.trim(),
+        ha_token: document.getElementById("set-ha-token").value.trim() || undefined,
+        ha_notify_services: document.getElementById("set-ha-services").value.trim(),
+      }),
+    });
+    el.textContent = res.ok
+      ? `Sent to ${(res.sent || []).join(", ")}!`
+      : `Failed: ${(res.errors || []).join("; ") || res.detail || "Check settings"}`;
+  } catch (err) {
+    el.textContent = `Failed: ${err.message}`;
+  }
+});
+
+document.getElementById("settings-poller-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await apiFetch("/api/v1/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        poll_interval_seconds: Number(document.getElementById("set-poll-interval").value),
+        ignore_ips: document.getElementById("set-ignore-ips").value.trim(),
+        auto_create_clients: document.getElementById("set-auto-create").checked,
+      }),
+    });
+    showToast("Poller settings saved");
+    await loadSettings();
+  } catch (err) {
+    showAlert(alertBannerEl, err.message);
+  }
+});
+
+document.getElementById("set-reveal-key-btn").addEventListener("click", async () => {
+  try {
+    const res = await apiFetch("/api/v1/settings/api-key");
+    document.getElementById("set-ha-secret-line").textContent = res.ha_secret_line;
+    document.getElementById("set-key-reveal-wrap").hidden = false;
+  } catch (err) {
+    showAlert(alertBannerEl, err.message);
+  }
+});
+
+document.getElementById("set-copy-key-btn").addEventListener("click", () => {
+  copyText(document.getElementById("set-ha-secret-line").textContent);
+});
+
+document.getElementById("set-rotate-key-btn").addEventListener("click", () => {
+  openConfirm({
+    title: "Rotate Home Assistant API key?",
+    message:
+      "The current key will stop working immediately. You will need to update adguard_guardian_auth_header in Home Assistant's secrets.yaml.",
+    confirmLabel: "Rotate Key",
+    onConfirm: async () => {
+      const res = await apiFetch("/api/v1/settings/rotate-api-key", { method: "POST" });
+      document.getElementById("set-key-preview").textContent = res.api_key_preview;
+      document.getElementById("set-ha-secret-line").textContent = res.ha_secret_line;
+      document.getElementById("set-key-reveal-wrap").hidden = false;
+      showToast("API key rotated");
+    },
+  });
+});
+
+document.getElementById("settings-pw-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await apiFetch("/api/v1/auth/password", {
+      method: "POST",
+      body: JSON.stringify({
+        current_password: document.getElementById("pw-current").value,
+        new_password: document.getElementById("pw-new").value,
+      }),
+    });
+    document.getElementById("pw-current").value = "";
+    document.getElementById("pw-new").value = "";
+    showToast("Admin password updated");
+  } catch (err) {
+    showAlert(alertBannerEl, err.message);
+  }
+});
+
+boot();

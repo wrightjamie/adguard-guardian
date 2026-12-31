@@ -69,6 +69,24 @@ class DevicePoller:
         """Run one discovery + reconciliation cycle."""
         async with self._poll_lock:
             result = PollResult(polled_at=_utcnow_iso())
+            cfg = self.db.get_all_runtime_config(self.settings)
+
+            if not cfg.adguard_url:
+                self.adguard_reachable = None
+                self.last_error = None
+                self.last_result = result
+                return result
+
+            # Keep client synced with latest DB config if not running standalone mock
+            if self.adguard._external_client is None:
+                self.adguard.reconfigure(
+                    base_url=cfg.adguard_url,
+                    username=cfg.adguard_username,
+                    password=cfg.adguard_password,
+                    auto_create_clients=cfg.auto_create_clients,
+                    timezone=cfg.tz,
+                )
+
             try:
                 clients_payload = await self.adguard.get_clients()
                 self.adguard_reachable = True
@@ -93,7 +111,7 @@ class DevicePoller:
                         result.reconciled += 1
 
             candidates: dict[str, dict[str, str | None]] = {}
-            ignore_ips = self.settings.ignore_ips
+            ignore_ips = cfg.ignore_ips
 
             for auto in auto_clients:
                 ip = str(auto.get("ip") or "").strip()
@@ -104,8 +122,6 @@ class DevicePoller:
                     "source": str(auto.get("source") or "auto_clients").strip() or "auto_clients",
                 }
 
-            # Fallback to recent querylog entries in case a fresh device hasn't appeared
-            # in auto_clients yet.
             querylog_entries = await self.adguard.get_recent_querylog_entries(limit=100)
             for entry in querylog_entries:
                 ip = str(entry.get("client") or "").strip()
@@ -148,11 +164,9 @@ class DevicePoller:
             return result
 
     async def run_forever(self) -> None:
-        """Loop polling until cancelled."""
-        logger.info(
-            "Starting AdGuard Guardian poller (interval=%ss)",
-            self.settings.poll_interval_seconds,
-        )
+        """Loop polling until cancelled, respecting dynamic interval changes."""
+        logger.info("Starting AdGuard Guardian poller")
         while True:
             await self.poll_once()
-            await asyncio.sleep(self.settings.poll_interval_seconds)
+            interval = self.db.get_all_runtime_config(self.settings).poll_interval_seconds
+            await asyncio.sleep(max(5, interval))

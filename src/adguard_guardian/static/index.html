@@ -29,17 +29,13 @@
           <div>
             <h1>AdGuard Guardian</h1>
             <p id="status-summary" class="subtitle" role="status" aria-live="polite">
-              Connecting…
+              Loading…
             </p>
           </div>
         </div>
-        <div class="topbar-actions">
-          <button id="scan-btn" type="button" class="btn btn-primary">
-            Scan Now
-          </button>
-          <button id="token-btn" type="button" class="btn" hidden>
-            API Token
-          </button>
+        <div id="topbar-actions" class="topbar-actions" hidden>
+          <button id="scan-btn" type="button" class="btn btn-primary">Scan Now</button>
+          <button id="logout-btn" type="button" class="btn">Sign Out</button>
         </div>
       </div>
     </header>
@@ -47,104 +43,549 @@
     <main class="container">
       <div id="alert-banner" class="alert" role="alert" hidden></div>
 
-      <section aria-labelledby="devices-heading" class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 id="devices-heading">Pending &amp; Flagged Devices</h2>
-            <p class="panel-hint">
-              Unknown IPs seen in AdGuard Home waiting to be assigned to a group.
-            </p>
+      <!-- ================================================================
+           VIEW 1: FIRST-RUN SETUP WIZARD
+           ================================================================ -->
+      <section id="view-setup" class="auth-shell" aria-labelledby="setup-heading" hidden>
+        <div class="panel wizard-card">
+          <div class="wizard-header">
+            <h2 id="setup-heading">First-Run Setup Wizard</h2>
+            <ol class="wizard-steps" aria-label="Setup steps">
+              <li data-step-indicator="1" aria-current="step">1. Admin</li>
+              <li data-step-indicator="2">2. AdGuard</li>
+              <li data-step-indicator="3">3. Home Assistant</li>
+              <li data-step-indicator="4">4. Groups</li>
+            </ol>
           </div>
-          <div class="filter-bar" role="group" aria-label="Filter devices">
-            <button type="button" class="btn btn-chip" data-filter="active" aria-pressed="true">
-              Active (<span id="count-active">0</span>)
-            </button>
-            <button type="button" class="btn btn-chip" data-filter="flagged" aria-pressed="false">
-              Flagged (<span id="count-flagged">0</span>)
-            </button>
-            <button type="button" class="btn btn-chip" data-filter="assigned" aria-pressed="false">
-              Assigned
-            </button>
-            <button type="button" class="btn btn-chip" data-filter="ignored" aria-pressed="false">
-              Ignored
-            </button>
-          </div>
-        </div>
 
-        <div
-          id="devices-wrapper"
-          tabindex="0"
-          role="region"
-          aria-labelledby="devices-heading"
-          class="table-wrapper"
-        >
-          <table class="devices-table">
-            <caption class="sr-only">Tracked network devices</caption>
-            <thead>
-              <tr>
-                <th scope="col">Device / IP</th>
-                <th scope="col">Status</th>
-                <th scope="col">Recent DNS Clues</th>
-                <th scope="col">Last Seen</th>
-                <th scope="col">Actions</th>
-              </tr>
-            </thead>
-            <tbody id="devices-tbody">
-              <tr>
-                <td colspan="5" class="empty-cell">Loading devices…</td>
-              </tr>
-            </tbody>
-          </table>
+          <div id="setup-error" class="alert" role="alert" hidden></div>
+
+          <!-- Step 1: Admin Account -->
+          <form id="setup-step-1" class="form-stack" data-wizard-step="1">
+            <h3>Create Admin Login</h3>
+            <p class="panel-hint">
+              Protect the Guardian web UI with a username and password. Home Assistant uses a
+              separate API key generated at the end of this wizard.
+            </p>
+            <div class="field">
+              <label for="setup-username">Admin username</label>
+              <input
+                id="setup-username"
+                name="username"
+                type="text"
+                value="admin"
+                autocomplete="username"
+                spellcheck="false"
+                autocapitalize="none"
+                autocorrect="off"
+                enterkeyhint="next"
+                required
+              />
+            </div>
+            <div class="field">
+              <label for="setup-password">Admin password (min 8 characters)</label>
+              <div class="password-wrap">
+                <input
+                  id="setup-password"
+                  name="new-password"
+                  type="password"
+                  minlength="8"
+                  autocomplete="new-password"
+                  enterkeyhint="next"
+                  required
+                />
+                <button type="button" class="btn btn-sm" data-toggle-pw="setup-password">
+                  Show
+                </button>
+              </div>
+            </div>
+            <div class="wizard-nav">
+              <span></span>
+              <button type="submit" class="btn btn-primary">Next: AdGuard Home</button>
+            </div>
+          </form>
+
+          <!-- Step 2: AdGuard Home -->
+          <form id="setup-step-2" class="form-stack" data-wizard-step="2" hidden>
+            <h3>Connect to AdGuard Home</h3>
+            <p class="panel-hint">
+              Self-hosted AdGuard Home uses HTTP Basic Auth (your AdGuard admin username and
+              password). Credentials are encrypted at rest in Guardian's data directory.
+            </p>
+            <div class="field">
+              <label for="setup-ag-url">AdGuard Home URL</label>
+              <input
+                id="setup-ag-url"
+                type="url"
+                placeholder="http://192.168.1.10:9080"
+                required
+              />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="setup-ag-user">AdGuard username</label>
+                <input
+                  id="setup-ag-user"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  autocapitalize="none"
+                  autocorrect="off"
+                />
+              </div>
+              <div class="field">
+                <label for="setup-ag-pw">AdGuard password</label>
+                <div class="password-wrap">
+                  <input id="setup-ag-pw" type="password" autocomplete="off" />
+                  <button type="button" class="btn btn-sm" data-toggle-pw="setup-ag-pw">
+                    Show
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="inline-actions">
+              <button id="setup-test-ag-btn" type="button" class="btn">Test Connection</button>
+              <span id="setup-ag-status" class="muted" role="status" aria-live="polite"></span>
+            </div>
+            <div id="setup-ag-import-wrap" class="import-box" hidden>
+              <p class="group-label">Existing AdGuard Persistent Clients found</p>
+              <div id="setup-ag-clients" class="chip-list"></div>
+              <button id="setup-import-clients-btn" type="button" class="btn btn-sm">
+                Import into Step 4 Groups
+              </button>
+            </div>
+            <div class="wizard-nav">
+              <button type="button" class="btn" data-wizard-back="1">Back</button>
+              <button type="submit" class="btn btn-primary">Next: Home Assistant</button>
+            </div>
+          </form>
+
+          <!-- Step 3: Home Assistant (Optional) -->
+          <form id="setup-step-3" class="form-stack" data-wizard-step="3" hidden>
+            <h3>Home Assistant Notifications (Optional)</h3>
+            <p class="panel-hint">
+              Send actionable mobile notifications with DNS clues when unknown devices appear. You
+              can skip this and configure it later in Settings.
+            </p>
+            <div class="field">
+              <label for="setup-ha-url">Home Assistant URL</label>
+              <input id="setup-ha-url" type="url" placeholder="http://homeassistant.local:8123" />
+            </div>
+            <div class="field">
+              <label for="setup-ha-token">Long-Lived Access Token</label>
+              <div class="password-wrap">
+                <input id="setup-ha-token" type="password" autocomplete="off" />
+                <button type="button" class="btn btn-sm" data-toggle-pw="setup-ha-token">
+                  Show
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="setup-ha-services">Notify service(s), comma-separated</label>
+              <input
+                id="setup-ha-services"
+                type="text"
+                placeholder="notify.mobile_app_phone"
+                spellcheck="false"
+              />
+            </div>
+            <div class="inline-actions">
+              <button id="setup-test-ha-btn" type="button" class="btn">
+                Send Test Notification
+              </button>
+              <span id="setup-ha-status" class="muted" role="status" aria-live="polite"></span>
+            </div>
+            <div class="wizard-nav">
+              <button type="button" class="btn" data-wizard-back="2">Back</button>
+              <div class="inline-actions">
+                <button type="button" class="btn" data-wizard-skip="4">Skip for Now</button>
+                <button type="submit" class="btn btn-primary">Next: Groups</button>
+              </div>
+            </div>
+          </form>
+
+          <!-- Step 4: Editable Groups -->
+          <form id="setup-step-4" class="form-stack" data-wizard-step="4" hidden>
+            <h3>Device Groups</h3>
+            <p class="panel-hint">
+              Define any groups you want to manage (add, edit, or remove later anytime in the
+              <strong>Groups</strong> tab). Tick <strong>Push</strong> for groups that should show
+              as action buttons on phone alerts (Android shows up to 3 buttons; iOS shows 4+).
+            </p>
+            <div id="setup-groups-list" class="wizard-groups"></div>
+            <div>
+              <button id="setup-add-group-btn" type="button" class="btn btn-sm">
+                + Add Group
+              </button>
+            </div>
+            <label class="checkbox-row">
+              <input id="setup-include-flag" type="checkbox" checked />
+              <span>Include <strong>Flag for Later</strong> button on mobile notifications</span>
+            </label>
+            <div class="wizard-nav">
+              <button type="button" class="btn" data-wizard-back="3">Back</button>
+              <button id="setup-finish-btn" type="submit" class="btn btn-primary">
+                Complete Setup
+              </button>
+            </div>
+          </form>
+
+          <!-- Step 5: Completion & HA API Key -->
+          <div id="setup-complete-view" class="form-stack" hidden>
+            <h3>Setup Complete!</h3>
+            <p class="panel-hint">
+              Your admin account is signed in and your credentials are encrypted in
+              <code>/app/data/guardian.db</code>. Copy this line into Home Assistant's local
+              <code>secrets.yaml</code> (you can also reveal or rotate it later under
+              <strong>Settings</strong>):
+            </p>
+            <div class="secret-box">
+              <code id="setup-ha-secret-line"></code>
+              <button id="setup-copy-secret-btn" type="button" class="btn btn-sm">Copy</button>
+            </div>
+            <div class="wizard-nav">
+              <span></span>
+              <button id="setup-open-dashboard-btn" type="button" class="btn btn-primary">
+                Open Dashboard
+              </button>
+            </div>
+          </div>
         </div>
       </section>
 
-      <section aria-labelledby="groups-heading" class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 id="groups-heading">Groups &amp; Parental Controls</h2>
-            <p class="panel-hint">
-              Live AdGuard Home persistent clients. Changes use atomic read-modify-write so
-              existing IPs and settings are preserved.
-            </p>
-          </div>
-          <button id="refresh-groups-btn" type="button" class="btn">Refresh</button>
-        </div>
-        <div id="groups-grid" class="groups-grid">
-          <p class="empty-cell">Loading groups…</p>
+      <!-- ================================================================
+           VIEW 2: ADMIN LOGIN
+           ================================================================ -->
+      <section id="view-login" class="auth-shell" aria-labelledby="login-heading" hidden>
+        <div class="panel login-card">
+          <h2 id="login-heading">Sign In</h2>
+          <p class="panel-hint">Enter your Guardian admin credentials to manage devices.</p>
+          <div id="login-error" class="alert" role="alert" hidden></div>
+          <form id="login-form" class="form-stack">
+            <div class="field">
+              <label for="login-username">Username</label>
+              <input
+                id="login-username"
+                name="username"
+                type="text"
+                autocomplete="username"
+                spellcheck="false"
+                autocapitalize="none"
+                autocorrect="off"
+                enterkeyhint="next"
+                required
+              />
+            </div>
+            <div class="field">
+              <label for="login-password">Password</label>
+              <div class="password-wrap">
+                <input
+                  id="login-password"
+                  name="password"
+                  type="password"
+                  autocomplete="current-password"
+                  enterkeyhint="done"
+                  required
+                />
+                <button type="button" class="btn btn-sm" data-toggle-pw="login-password">
+                  Show
+                </button>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-block">Sign In</button>
+          </form>
         </div>
       </section>
+
+      <!-- ================================================================
+           VIEW 3: MAIN DASHBOARD
+           ================================================================ -->
+      <div id="view-app" class="tabs" hidden>
+        <div role="tablist" aria-label="Guardian sections" class="tablist">
+          <button type="button" role="tab" id="tab-devices" aria-selected="true" class="tab-btn">
+            Devices
+          </button>
+          <button type="button" role="tab" id="tab-groups" aria-selected="false" class="tab-btn">
+            Groups
+          </button>
+          <button type="button" role="tab" id="tab-settings" aria-selected="false" class="tab-btn">
+            Settings
+          </button>
+        </div>
+
+        <!-- Devices Panel -->
+        <div role="tabpanel" id="panel-devices" aria-labelledby="tab-devices" tabindex="0">
+          <section class="panel panel-spaced">
+            <div class="panel-header">
+              <div>
+                <h2 id="devices-heading">Pending &amp; Flagged Devices</h2>
+                <p class="panel-hint">
+                  Unknown IPs seen in AdGuard Home waiting to be assigned to a group.
+                </p>
+              </div>
+              <div class="filter-bar" role="group" aria-label="Filter devices">
+                <button type="button" class="btn btn-chip" data-filter="active" aria-pressed="true">
+                  Active (<span id="count-active">0</span>)
+                </button>
+                <button type="button" class="btn btn-chip" data-filter="flagged" aria-pressed="false">
+                  Flagged (<span id="count-flagged">0</span>)
+                </button>
+                <button type="button" class="btn btn-chip" data-filter="assigned" aria-pressed="false">
+                  Assigned
+                </button>
+                <button type="button" class="btn btn-chip" data-filter="ignored" aria-pressed="false">
+                  Ignored
+                </button>
+              </div>
+            </div>
+
+            <div
+              id="devices-wrapper"
+              tabindex="0"
+              role="region"
+              aria-labelledby="devices-heading"
+              class="table-wrapper"
+            >
+              <table class="devices-table">
+                <caption class="sr-only">Tracked network devices</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Device / IP</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Recent DNS Clues</th>
+                    <th scope="col">Last Seen</th>
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="devices-tbody">
+                  <tr>
+                    <td colspan="5" class="empty-cell">Loading devices…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <!-- Groups Panel -->
+        <div role="tabpanel" id="panel-groups" aria-labelledby="tab-groups" hidden="until-found">
+          <section class="panel panel-spaced">
+            <div class="panel-header">
+              <div>
+                <h2>Groups &amp; Parental Controls</h2>
+                <p class="panel-hint">
+                  Manage Guardian groups, push-notification buttons, live AdGuard IPs, and quick
+                  blocked-service toggles.
+                </p>
+              </div>
+              <div class="inline-actions">
+                <button id="add-group-btn" type="button" class="btn btn-primary">+ Add Group</button>
+                <button id="refresh-groups-btn" type="button" class="btn">Refresh</button>
+              </div>
+            </div>
+            <div id="groups-grid" class="groups-grid">
+              <p class="empty-cell">Loading groups…</p>
+            </div>
+          </section>
+        </div>
+
+        <!-- Settings Panel -->
+        <div role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden="until-found">
+          <div class="settings-grid panel-spaced">
+            <section class="panel">
+              <h2>AdGuard Home</h2>
+              <p class="panel-hint">Changes apply immediately without restarting the container.</p>
+              <form id="settings-ag-form" class="form-stack">
+                <div class="field">
+                  <label for="set-ag-url">AdGuard Home URL</label>
+                  <input id="set-ag-url" type="url" required />
+                </div>
+                <div class="field">
+                  <label for="set-ag-user">Username</label>
+                  <input id="set-ag-user" type="text" autocomplete="off" spellcheck="false" />
+                </div>
+                <div class="field">
+                  <label for="set-ag-pw">Password</label>
+                  <div class="password-wrap">
+                    <input
+                      id="set-ag-pw"
+                      type="password"
+                      autocomplete="off"
+                      placeholder="Leave blank to keep saved password"
+                    />
+                    <button type="button" class="btn btn-sm" data-toggle-pw="set-ag-pw">Show</button>
+                  </div>
+                </div>
+                <div class="inline-actions">
+                  <button type="submit" class="btn btn-primary">Save AdGuard Settings</button>
+                  <button id="set-test-ag-btn" type="button" class="btn">Test Connection</button>
+                </div>
+                <p id="set-ag-status" class="muted" role="status" aria-live="polite"></p>
+              </form>
+            </section>
+
+            <section class="panel">
+              <h2>Home Assistant Notifications</h2>
+              <p class="panel-hint">
+                Configure actionable push alerts when new or randomized-MAC devices appear.
+              </p>
+              <form id="settings-ha-form" class="form-stack">
+                <div class="field">
+                  <label for="set-ha-url">Home Assistant URL</label>
+                  <input id="set-ha-url" type="url" placeholder="http://homeassistant.local:8123" />
+                </div>
+                <div class="field">
+                  <label for="set-ha-token">Long-Lived Access Token</label>
+                  <div class="password-wrap">
+                    <input
+                      id="set-ha-token"
+                      type="password"
+                      autocomplete="off"
+                      placeholder="Leave blank to keep saved token"
+                    />
+                    <button type="button" class="btn btn-sm" data-toggle-pw="set-ha-token">
+                      Show
+                    </button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="set-ha-services">Notify service(s), comma-separated</label>
+                  <input
+                    id="set-ha-services"
+                    type="text"
+                    placeholder="notify.mobile_app_phone"
+                    spellcheck="false"
+                  />
+                </div>
+                <label class="checkbox-row">
+                  <input id="set-include-flag" type="checkbox" />
+                  <span>Include <strong>Flag for Later</strong> button</span>
+                </label>
+                <div class="inline-actions">
+                  <button type="submit" class="btn btn-primary">Save HA Settings</button>
+                  <button id="set-test-ha-btn" type="button" class="btn">Test Notification</button>
+                </div>
+                <p id="set-ha-status" class="muted" role="status" aria-live="polite"></p>
+              </form>
+            </section>
+
+            <section class="panel">
+              <h2>Home Assistant API Key</h2>
+              <p class="panel-hint">
+                Separate from your admin login. Used as a Bearer token by Home Assistant's
+                <code>rest_command</code> integrations.
+              </p>
+              <div class="form-stack">
+                <p class="muted">Active key: <code id="set-key-preview">—</code></p>
+                <div id="set-key-reveal-wrap" class="secret-box" hidden>
+                  <code id="set-ha-secret-line"></code>
+                  <button id="set-copy-key-btn" type="button" class="btn btn-sm">Copy</button>
+                </div>
+                <div class="inline-actions">
+                  <button id="set-reveal-key-btn" type="button" class="btn">Reveal &amp; Copy</button>
+                  <button id="set-rotate-key-btn" type="button" class="btn btn-danger">
+                    Rotate API Key
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel">
+              <h2>Poller &amp; Behavior</h2>
+              <form id="settings-poller-form" class="form-stack">
+                <div class="field">
+                  <label for="set-poll-interval">Poll interval (seconds)</label>
+                  <input id="set-poll-interval" type="number" min="5" required />
+                </div>
+                <div class="field">
+                  <label for="set-ignore-ips">Ignored IPs (comma-separated)</label>
+                  <input id="set-ignore-ips" type="text" spellcheck="false" />
+                </div>
+                <label class="checkbox-row">
+                  <input id="set-auto-create" type="checkbox" />
+                  <span>Auto-create missing AdGuard persistent clients when assigning</span>
+                </label>
+                <div>
+                  <button type="submit" class="btn btn-primary">Save Poller Settings</button>
+                </div>
+              </form>
+            </section>
+
+            <section class="panel">
+              <h2>Change Admin Password</h2>
+              <form id="settings-pw-form" class="form-stack">
+                <div class="field">
+                  <label for="pw-current">Current password</label>
+                  <input
+                    id="pw-current"
+                    type="password"
+                    autocomplete="current-password"
+                    required
+                  />
+                </div>
+                <div class="field">
+                  <label for="pw-new">New password (min 8 characters)</label>
+                  <div class="password-wrap">
+                    <input
+                      id="pw-new"
+                      type="password"
+                      minlength="8"
+                      autocomplete="new-password"
+                      required
+                    />
+                    <button type="button" class="btn btn-sm" data-toggle-pw="pw-new">Show</button>
+                  </div>
+                </div>
+                <div>
+                  <button type="submit" class="btn btn-primary">Update Password</button>
+                </div>
+              </form>
+            </section>
+          </div>
+        </div>
+      </div>
     </main>
 
-    <dialog id="token-dialog" aria-labelledby="token-dialog-title" closedby="any">
-      <h1 id="token-dialog-title">Enter Guardian API Token</h1>
-      <p class="dialog-text">
-        This instance requires a bearer token (<code>GUARDIAN_API_TOKEN</code>). It is stored
-        only in your browser's local storage for this origin.
-      </p>
-      <form id="token-form" method="dialog" class="dialog-form">
-        <label for="token-input">Bearer Token</label>
-        <input
-          id="token-input"
-          name="token"
-          type="password"
-          autocomplete="off"
-          placeholder="Paste GUARDIAN_API_TOKEN"
-          autofocus
-        />
+    <!-- Group Add/Edit Modal -->
+    <dialog id="group-dialog" aria-labelledby="group-dialog-title" closedby="any">
+      <h1 id="group-dialog-title">Add Group</h1>
+      <form id="group-form" method="dialog" class="dialog-form">
+        <div class="field">
+          <label for="grp-slug">Slug (lowercase, used by HA API)</label>
+          <input
+            id="grp-slug"
+            type="text"
+            placeholder="guests"
+            pattern="[a-z0-9][a-z0-9_-]{0,31}"
+            spellcheck="false"
+            autocapitalize="none"
+            required
+          />
+        </div>
+        <div class="field">
+          <label for="grp-name">AdGuard Persistent Client Name</label>
+          <input id="grp-name" type="text" placeholder="Guest Devices" required />
+        </div>
+        <label class="checkbox-row">
+          <input id="grp-notify" type="checkbox" />
+          <span>Show as action button on mobile notifications</span>
+        </label>
         <div class="dialog-actions">
-          <button type="submit" value="clear" class="btn">Clear</button>
-          <button type="submit" value="cancel" class="btn">Cancel</button>
-          <button type="submit" value="save" class="btn btn-primary">Save</button>
+          <button type="submit" value="cancel" class="btn" formnovalidate>Cancel</button>
+          <button type="submit" value="save" class="btn btn-primary">Save Group</button>
         </div>
       </form>
     </dialog>
 
+    <!-- Generic Confirmation Modal -->
     <dialog id="confirm-dialog" aria-labelledby="confirm-dialog-title">
-      <h1 id="confirm-dialog-title">Remove IP from group?</h1>
+      <h1 id="confirm-dialog-title">Confirm Action</h1>
       <p id="confirm-dialog-message" class="dialog-text"></p>
       <form method="dialog" class="dialog-actions">
         <button type="submit" value="cancel" class="btn" autofocus>Cancel</button>
-        <button type="submit" value="confirm" class="btn btn-danger">Remove IP</button>
+        <button id="confirm-dialog-ok" type="submit" value="confirm" class="btn btn-danger">
+          Confirm
+        </button>
       </form>
     </dialog>
 
