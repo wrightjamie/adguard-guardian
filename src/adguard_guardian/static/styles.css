@@ -728,16 +728,9 @@ body {
   border-top: 1px solid var(--border);
 }
 
-.service-toggles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-}
-
-.toggle-btn[aria-pressed="true"] {
-  background: var(--danger);
+.chip-blocked {
   border-color: var(--danger);
-  color: var(--danger-text);
+  color: var(--danger);
 }
 
 .muted {
