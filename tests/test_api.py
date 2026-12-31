@@ -183,3 +183,35 @@ async def test_remove_ip_endpoint_returns_400_for_last_ip(tmp_path: Path) -> Non
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.delete("/api/v1/groups/son/ips/192.168.1.20", headers=AUTH)
         assert resp.status_code == 400
+
+
+def test_default_groups_include_iot_and_self_hosted() -> None:
+    cfg = Settings()
+    assert cfg.groups["iot"] == "IoT Devices"
+    assert cfg.groups["self-hosted"] == "Self-Hosted"
+    assert cfg.notify_action_groups == ["son", "daughter", "trusted"]
+
+
+@respx.mock
+async def test_groups_endpoint_includes_ip_hostnames(tmp_path: Path) -> None:
+    respx.get(f"{AG_BASE}/control/clients").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "clients": [{"name": "Self-Hosted", "ids": ["192.168.1.10", "192.168.1.11"]}],
+                "auto_clients": [{"ip": "192.168.1.10", "name": "homelab-nas"}],
+            },
+        )
+    )
+    app = create_app(_make_settings(tmp_path), start_poller=False)
+    app.state.db.upsert_seen_device("192.168.1.11", hostname="homeassistant")
+    app.state.db.upsert_seen_device("192.168.1.10", hostname="stale-db-name")
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/v1/groups", headers=AUTH)
+        assert resp.status_code == 200
+        hostnames = resp.json()["ip_hostnames"]
+        assert hostnames["192.168.1.10"] == "homelab-nas"
+        assert hostnames["192.168.1.11"] == "homeassistant"
+

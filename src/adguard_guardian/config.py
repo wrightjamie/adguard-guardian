@@ -30,7 +30,7 @@ class Settings(BaseSettings):
 
     guardian_api_token: str = Field(default="", alias="GUARDIAN_API_TOKEN")
     guardian_groups_raw: str = Field(
-        default="son=Son's Devices,daughter=Daughter's Devices,trusted=Trusted Devices,tvs=Smart TVs",
+        default="son=Son's Devices,daughter=Daughter's Devices,trusted=Trusted Devices,tvs=Smart TVs,iot=IoT Devices,self-hosted=Self-Hosted",
         alias="GUARDIAN_GROUPS",
     )
     notify_action_groups_raw: str = Field(

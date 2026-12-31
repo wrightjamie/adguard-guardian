@@ -18,7 +18,7 @@ services:
       - HA_TOKEN=${HA_TOKEN:-}
       - HA_NOTIFY_SERVICES=${HA_NOTIFY_SERVICES:-}
       - GUARDIAN_API_TOKEN=${GUARDIAN_API_TOKEN:-}
-      - GUARDIAN_GROUPS=${GUARDIAN_GROUPS:-son=Son's Devices,daughter=Daughter's Devices,trusted=Trusted Devices,tvs=Smart TVs}
+      - GUARDIAN_GROUPS=${GUARDIAN_GROUPS:-son=Son's Devices,daughter=Daughter's Devices,trusted=Trusted Devices,tvs=Smart TVs,iot=IoT Devices,self-hosted=Self-Hosted}
       - NOTIFY_ACTION_GROUPS=${NOTIFY_ACTION_GROUPS:-son,daughter,trusted}
       - NOTIFY_INCLUDE_FLAG=${NOTIFY_INCLUDE_FLAG:-true}
       - POLL_INTERVAL_SECONDS=${POLL_INTERVAL_SECONDS:-60}

@@ -331,12 +331,26 @@
                   Flagged (<span id="count-flagged">0</span>)
                 </button>
                 <button type="button" class="btn btn-chip" data-filter="assigned" aria-pressed="false">
-                  Assigned
+                  Assigned (<span id="count-assigned">0</span>)
                 </button>
                 <button type="button" class="btn btn-chip" data-filter="ignored" aria-pressed="false">
-                  Ignored
+                  Ignored (<span id="count-ignored">0</span>)
                 </button>
               </div>
+            </div>
+
+            <div class="toolbar-row">
+              <input
+                id="device-search"
+                type="search"
+                placeholder="Search IP, hostname, or DNS clue…"
+                aria-label="Search devices"
+              />
+              <select
+                id="device-group-filter"
+                aria-label="Filter assigned devices by group"
+                hidden
+              ></select>
             </div>
 
             <div
@@ -383,6 +397,7 @@
                 <button id="refresh-groups-btn" type="button" class="btn">Refresh</button>
               </div>
             </div>
+            <div id="suggested-groups-bar" class="quick-add-bar" hidden></div>
             <div id="groups-grid" class="groups-grid">
               <p class="empty-cell">Loading groups…</p>
             </div>
