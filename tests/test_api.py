@@ -1,0 +1,185 @@
+"""Integration tests for FastAPI routes, auth, and static UI serving."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import respx
+
+from adguard_guardian.app import create_app
+from adguard_guardian.config import Settings
+
+AG_BASE = "http://adguard.test:9080"
+TOKEN = "super-secret-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def _make_settings(tmp_path: Path, token: str = TOKEN) -> Settings:
+    return Settings(
+        ADGUARD_URL=AG_BASE,
+        ADGUARD_USERNAME="admin",
+        ADGUARD_PASSWORD="pw",
+        GUARDIAN_API_TOKEN=token,
+        DATA_DIR=tmp_path,
+    )
+
+
+async def test_health_and_ui_routes(tmp_path: Path) -> None:
+    app = create_app(_make_settings(tmp_path), start_poller=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        health = await client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+
+        index = await client.get("/")
+        assert index.status_code == 200
+        assert "text/html" in index.headers["content-type"]
+        assert "AdGuard Guardian" in index.text
+
+
+async def test_auth_rejects_missing_and_invalid_token(tmp_path: Path) -> None:
+    app = create_app(_make_settings(tmp_path), start_poller=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        assert (await client.get("/api/v1/status")).status_code == 401
+        assert (
+            await client.get("/api/v1/status", headers={"Authorization": "Bearer wrong"})
+        ).status_code == 401
+        ok = await client.get("/api/v1/status", headers=AUTH)
+        assert ok.status_code == 200
+        assert ok.json()["auth_enabled"] is True
+
+
+@respx.mock
+async def test_classify_action_id_and_structured_payloads(tmp_path: Path) -> None:
+    respx.get(f"{AG_BASE}/control/clients").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "clients": [
+                    {
+                        "name": "Son's Devices",
+                        "ids": ["192.168.1.20"],
+                        "use_global_blocked_services": False,
+                        "blocked_services": ["youtube"],
+                    }
+                ],
+                "auto_clients": [],
+            },
+        )
+    )
+    update_route = respx.post(f"{AG_BASE}/control/clients/update").mock(
+        return_value=httpx.Response(200, text="OK")
+    )
+
+    app = create_app(_make_settings(tmp_path), start_poller=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Assign via action_id (from HA notification tap)
+        r1 = await client.post(
+            "/api/v1/actions/classify",
+            headers=AUTH,
+            json={"action_id": "AG_ASSIGN|son|192.168.1.44"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["group"] == "Son's Devices"
+        sent = json.loads(update_route.calls[0].request.content)
+        assert sent["data"]["ids"] == ["192.168.1.20", "192.168.1.44"]
+        assert sent["data"]["blocked_services"] == ["youtube"]
+
+        # 2. Flag via action_id
+        r2 = await client.post(
+            "/api/v1/actions/classify",
+            headers=AUTH,
+            json={"action_id": "AG_FLAG|192.168.1.45"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["device"]["status"] == "flagged"
+
+        # 3. Ignore via action_id
+        r3 = await client.post(
+            "/api/v1/actions/classify",
+            headers=AUTH,
+            json={"action_id": "AG_IGNORE|192.168.1.46"},
+        )
+        assert r3.status_code == 200
+        assert r3.json()["device"]["status"] == "ignored"
+
+        # 4. Assign via structured JSON
+        r4 = await client.post(
+            "/api/v1/actions/classify",
+            headers=AUTH,
+            json={"ip": "192.168.1.47", "action": "assign", "group": "son"},
+        )
+        assert r4.status_code == 200
+        assert r4.json()["device"]["assigned_group"] == "Son's Devices"
+
+        # 5. Malformed action_id returns 400
+        r5 = await client.post(
+            "/api/v1/actions/classify",
+            headers=AUTH,
+            json={"action_id": "BAD_FORMAT"},
+        )
+        assert r5.status_code == 400
+
+
+@respx.mock
+async def test_services_endpoint_accepts_list_csv_and_json_string(tmp_path: Path) -> None:
+    respx.get(f"{AG_BASE}/control/clients").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "clients": [
+                    {
+                        "name": "Son's Devices",
+                        "ids": ["192.168.1.20", "192.168.1.21"],
+                        "use_global_blocked_services": True,
+                        "blocked_services": [],
+                    }
+                ],
+                "auto_clients": [],
+            },
+        )
+    )
+    respx.post(f"{AG_BASE}/control/clients/update").mock(
+        return_value=httpx.Response(200, text="OK")
+    )
+
+    app = create_app(_make_settings(tmp_path), start_poller=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for body in (
+            {"services": ["youtube", "tiktok"]},
+            {"services": "youtube,tiktok"},
+            {"services": '["youtube", "tiktok"]'},
+        ):
+            resp = await client.post(
+                "/api/v1/groups/son/services",
+                headers=AUTH,
+                json=body,
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["blocked_services"] == ["tiktok", "youtube"]
+            assert data["ids"] == ["192.168.1.20", "192.168.1.21"]
+
+
+@respx.mock
+async def test_remove_ip_endpoint_returns_400_for_last_ip(tmp_path: Path) -> None:
+    respx.get(f"{AG_BASE}/control/clients").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "clients": [{"name": "Son's Devices", "ids": ["192.168.1.20"]}],
+                "auto_clients": [],
+            },
+        )
+    )
+    app = create_app(_make_settings(tmp_path), start_poller=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.delete("/api/v1/groups/son/ips/192.168.1.20", headers=AUTH)
+        assert resp.status_code == 400

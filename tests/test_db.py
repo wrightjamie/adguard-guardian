@@ -1,0 +1,48 @@
+"""Tests for GuardianDB SQLite state management."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from adguard_guardian.db import GuardianDB
+
+
+def test_upsert_preserves_flagged_and_reopens_assigned(tmp_path: Path) -> None:
+    db = GuardianDB(tmp_path / "guardian.db")
+
+    first = db.upsert_seen_device(
+        "192.168.1.42",
+        hostname="ipad-mini",
+        source="arp",
+        sample_domains=["roblox.com"],
+    )
+    assert first["status"] == "pending"
+    assert first["seen_count"] == 1
+    assert first["sample_domains"] == ["roblox.com"]
+
+    db.set_status("192.168.1.42", "flagged")
+    refreshed = db.upsert_seen_device("192.168.1.42", sample_domains=["icloud.com"])
+    assert refreshed["status"] == "flagged"
+    assert refreshed["hostname"] == "ipad-mini"
+    assert refreshed["seen_count"] == 2
+    assert refreshed["sample_domains"] == ["icloud.com", "roblox.com"]
+
+    reconciled = db.reconcile_assigned("192.168.1.42", "Son's Devices")
+    assert reconciled is not None
+    assert reconciled["status"] == "assigned"
+    assert reconciled["assigned_group"] == "Son's Devices"
+
+    # If removed from AdGuard manually, seeing it unassigned resets to pending
+    db.mark_notified("192.168.1.42")
+    reopened = db.upsert_seen_device("192.168.1.42", sample_domains=["youtube.com"])
+    assert reopened["status"] == "pending"
+    assert reopened["assigned_group"] is None
+    assert reopened["notified_at"] is None
+
+
+def test_ignored_device_not_reconciled(tmp_path: Path) -> None:
+    db = GuardianDB(tmp_path / "guardian.db")
+    db.set_status("192.168.1.99", "ignored")
+    res = db.reconcile_assigned("192.168.1.99", "Trusted Devices")
+    assert res is not None
+    assert res["status"] == "ignored"

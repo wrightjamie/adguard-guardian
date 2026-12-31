@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>AdGuard Guardian</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <svg
+            aria-hidden="true"
+            class="brand-icon"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          <div>
+            <h1>AdGuard Guardian</h1>
+            <p id="status-summary" class="subtitle" role="status" aria-live="polite">
+              Connecting…
+            </p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button id="scan-btn" type="button" class="btn btn-primary">
+            Scan Now
+          </button>
+          <button id="token-btn" type="button" class="btn" hidden>
+            API Token
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div id="alert-banner" class="alert" role="alert" hidden></div>
+
+      <section aria-labelledby="devices-heading" class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 id="devices-heading">Pending &amp; Flagged Devices</h2>
+            <p class="panel-hint">
+              Unknown IPs seen in AdGuard Home waiting to be assigned to a group.
+            </p>
+          </div>
+          <div class="filter-bar" role="group" aria-label="Filter devices">
+            <button type="button" class="btn btn-chip" data-filter="active" aria-pressed="true">
+              Active (<span id="count-active">0</span>)
+            </button>
+            <button type="button" class="btn btn-chip" data-filter="flagged" aria-pressed="false">
+              Flagged (<span id="count-flagged">0</span>)
+            </button>
+            <button type="button" class="btn btn-chip" data-filter="assigned" aria-pressed="false">
+              Assigned
+            </button>
+            <button type="button" class="btn btn-chip" data-filter="ignored" aria-pressed="false">
+              Ignored
+            </button>
+          </div>
+        </div>
+
+        <div
+          id="devices-wrapper"
+          tabindex="0"
+          role="region"
+          aria-labelledby="devices-heading"
+          class="table-wrapper"
+        >
+          <table class="devices-table">
+            <caption class="sr-only">Tracked network devices</caption>
+            <thead>
+              <tr>
+                <th scope="col">Device / IP</th>
+                <th scope="col">Status</th>
+                <th scope="col">Recent DNS Clues</th>
+                <th scope="col">Last Seen</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="devices-tbody">
+              <tr>
+                <td colspan="5" class="empty-cell">Loading devices…</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-labelledby="groups-heading" class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 id="groups-heading">Groups &amp; Parental Controls</h2>
+            <p class="panel-hint">
+              Live AdGuard Home persistent clients. Changes use atomic read-modify-write so
+              existing IPs and settings are preserved.
+            </p>
+          </div>
+          <button id="refresh-groups-btn" type="button" class="btn">Refresh</button>
+        </div>
+        <div id="groups-grid" class="groups-grid">
+          <p class="empty-cell">Loading groups…</p>
+        </div>
+      </section>
+    </main>
+
+    <dialog id="token-dialog" aria-labelledby="token-dialog-title" closedby="any">
+      <h1 id="token-dialog-title">Enter Guardian API Token</h1>
+      <p class="dialog-text">
+        This instance requires a bearer token (<code>GUARDIAN_API_TOKEN</code>). It is stored
+        only in your browser's local storage for this origin.
+      </p>
+      <form id="token-form" method="dialog" class="dialog-form">
+        <label for="token-input">Bearer Token</label>
+        <input
+          id="token-input"
+          name="token"
+          type="password"
+          autocomplete="off"
+          placeholder="Paste GUARDIAN_API_TOKEN"
+          autofocus
+        />
+        <div class="dialog-actions">
+          <button type="submit" value="clear" class="btn">Clear</button>
+          <button type="submit" value="cancel" class="btn">Cancel</button>
+          <button type="submit" value="save" class="btn btn-primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="confirm-dialog" aria-labelledby="confirm-dialog-title">
+      <h1 id="confirm-dialog-title">Remove IP from group?</h1>
+      <p id="confirm-dialog-message" class="dialog-text"></p>
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" value="cancel" class="btn" autofocus>Cancel</button>
+        <button type="submit" value="confirm" class="btn btn-danger">Remove IP</button>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>

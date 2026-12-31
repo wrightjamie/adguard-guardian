@@ -1,0 +1,158 @@
+"""Background poller discovering unknown devices from AdGuard Home."""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import logging
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from adguard_guardian.adguard import AdGuardClient, AdGuardError, is_ip_known
+from adguard_guardian.config import Settings
+from adguard_guardian.db import GuardianDB
+from adguard_guardian.ha import HomeAssistantNotifier
+
+logger = logging.getLogger(__name__)
+
+
+def _utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _is_valid_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
+@dataclass
+class PollResult:
+    """Summary of a single discovery poll."""
+
+    polled_at: str
+    candidates_seen: int = 0
+    unknown_found: int = 0
+    notifications_sent: int = 0
+    reconciled: int = 0
+    error: str | None = None
+    new_ips: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class DevicePoller:
+    """Periodically checks AdGuard Home for unassigned client IPs."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        adguard: AdGuardClient,
+        db: GuardianDB,
+        notifier: HomeAssistantNotifier,
+    ) -> None:
+        self.settings = settings
+        self.adguard = adguard
+        self.db = db
+        self.notifier = notifier
+        self.last_poll_at: str | None = None
+        self.last_error: str | None = None
+        self.last_result: PollResult | None = None
+        self.adguard_reachable: bool | None = None
+        self._poll_lock = asyncio.Lock()
+
+    async def poll_once(self) -> PollResult:
+        """Run one discovery + reconciliation cycle."""
+        async with self._poll_lock:
+            result = PollResult(polled_at=_utcnow_iso())
+            try:
+                clients_payload = await self.adguard.get_clients()
+                self.adguard_reachable = True
+            except AdGuardError as exc:
+                self.adguard_reachable = False
+                self.last_poll_at = result.polled_at
+                self.last_error = str(exc)
+                result.error = str(exc)
+                self.last_result = result
+                logger.warning("Poll failed: %s", exc)
+                return result
+
+            persistent = clients_payload["clients"]
+            auto_clients = clients_payload["auto_clients"]
+
+            # Reconcile pending/flagged devices that were assigned directly in AdGuard UI.
+            for tracked in self.db.list_devices():
+                if tracked["status"] in ("pending", "flagged"):
+                    matched_group = is_ip_known(tracked["ip"], persistent)
+                    if matched_group:
+                        self.db.reconcile_assigned(tracked["ip"], matched_group)
+                        result.reconciled += 1
+
+            candidates: dict[str, dict[str, str | None]] = {}
+            ignore_ips = self.settings.ignore_ips
+
+            for auto in auto_clients:
+                ip = str(auto.get("ip") or "").strip()
+                if not ip or ip in ignore_ips or not _is_valid_ip(ip):
+                    continue
+                candidates[ip] = {
+                    "hostname": str(auto.get("name") or "").strip() or None,
+                    "source": str(auto.get("source") or "auto_clients").strip() or "auto_clients",
+                }
+
+            # Fallback to recent querylog entries in case a fresh device hasn't appeared
+            # in auto_clients yet.
+            querylog_entries = await self.adguard.get_recent_querylog_entries(limit=100)
+            for entry in querylog_entries:
+                ip = str(entry.get("client") or "").strip()
+                if not ip or ip in ignore_ips or not _is_valid_ip(ip):
+                    continue
+                if ip not in candidates:
+                    candidates[ip] = {"hostname": None, "source": "querylog"}
+
+            result.candidates_seen = len(candidates)
+
+            for ip, meta in candidates.items():
+                matched_group = is_ip_known(ip, persistent)
+                if matched_group is not None:
+                    self.db.reconcile_assigned(ip, matched_group)
+                    continue
+
+                result.unknown_found += 1
+                domains = await self.adguard.get_recent_domains(ip)
+                device = self.db.upsert_seen_device(
+                    ip=ip,
+                    hostname=meta.get("hostname"),
+                    source=meta.get("source"),
+                    sample_domains=domains,
+                )
+
+                if device["status"] == "pending" and not device.get("notified_at"):
+                    result.new_ips.append(ip)
+                    sent = await self.notifier.notify_unknown_device(
+                        ip=ip,
+                        hostname=device.get("hostname"),
+                        domains=device.get("sample_domains") or domains,
+                    )
+                    if sent:
+                        self.db.mark_notified(ip)
+                        result.notifications_sent += 1
+
+            self.last_poll_at = result.polled_at
+            self.last_error = None
+            self.last_result = result
+            return result
+
+    async def run_forever(self) -> None:
+        """Loop polling until cancelled."""
+        logger.info(
+            "Starting AdGuard Guardian poller (interval=%ss)",
+            self.settings.poll_interval_seconds,
+        )
+        while True:
+            await self.poll_once()
+            await asyncio.sleep(self.settings.poll_interval_seconds)
