@@ -4,8 +4,8 @@ services:
     container_name: AdGuard-Guardian
     restart: unless-stopped
     mem_limit: 256m
-    ports:
-      - "8086:8086"
+    # Host networking lets Guardian read /proc/net/arp (MACs/vendors) and UPnP/SSDP names on port 8086
+    network_mode: host
     environment:
       - TZ=${TZ:-Europe/Dublin}
       - DATA_DIR=/app/data

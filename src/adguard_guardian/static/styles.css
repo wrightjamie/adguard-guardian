@@ -871,3 +871,64 @@ dialog h1 {
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
   z-index: 20;
 }
+
+.device-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.device-primary {
+  font-weight: 600;
+}
+
+.device-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.3rem;
+}
+
+.chip-vendor {
+  font-weight: 500;
+}
+
+.chip-mac {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.chip-edit {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.76rem;
+  line-height: 1;
+  padding: 0 0.15rem;
+  cursor: pointer;
+}
+
+.chip-edit:hover {
+  color: var(--brand);
+}
+
+.chip-edit:focus-visible {
+  outline: 2px solid var(--brand);
+  border-radius: 4px;
+}
+
+.badge-warn {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.dialog-meta-box {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.75rem;
+}

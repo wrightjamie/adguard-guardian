@@ -46,3 +46,55 @@ def test_ignored_device_not_reconciled(tmp_path: Path) -> None:
     res = db.reconcile_assigned("192.168.1.99", "Trusted Devices")
     assert res is not None
     assert res["status"] == "ignored"
+
+
+def test_legacy_db_migration_and_device_naming(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy.db"
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE devices (
+                ip TEXT PRIMARY KEY,
+                hostname TEXT,
+                source TEXT,
+                sample_domains TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'pending',
+                assigned_group TEXT,
+                first_seen TEXT NOT NULL,
+                last_seen TEXT NOT NULL,
+                notified_at TEXT,
+                seen_count INTEGER NOT NULL DEFAULT 1
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO devices (ip, hostname, source, sample_domains, status, first_seen, last_seen)
+            VALUES ('192.168.0.50', 'old-host', 'arp', '[]', 'pending', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')
+            """
+        )
+        conn.commit()
+
+    db = GuardianDB(db_path)
+    named = db.set_device_name("192.168.0.50", "Kitchen TV")
+    assert named["display_name"] == "Kitchen TV"
+    assert named["status"] == "pending"
+
+    # Re-seeing the device never overwrites user display_name
+    refreshed = db.upsert_seen_device(
+        "192.168.0.50",
+        mac="28:E6:A9:2C:F2:8C",
+        vendor="Samsung",
+        upnp_name="Samsung QN90D",
+    )
+    assert refreshed["display_name"] == "Kitchen TV"
+    assert refreshed["vendor"] == "Samsung"
+    assert refreshed["upnp_name"] == "Samsung QN90D"
+
+    # Naming an untracked group IP preserves assigned_group
+    group_dev = db.set_device_name("192.168.0.60", "NAS", assigned_group="Self-Hosted")
+    assert group_dev["status"] == "assigned"
+    assert group_dev["assigned_group"] == "Self-Hosted"
+    assert group_dev["display_name"] == "NAS"

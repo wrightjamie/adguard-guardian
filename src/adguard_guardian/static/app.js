@@ -12,10 +12,14 @@ const state = {
   groups: [],
   configuredGroups: [],
   ipHostnames: {},
+  ipDetails: {},
   devices: [],
   wizardGroups: [],
   discoveredAdguardClients: [],
   editingGroupSlug: null,
+  namingDeviceIp: null,
+  namingAssignedGroup: null,
+  namingSuggested: "",
   pendingConfirmAction: null,
   toastTimer: null,
 };
@@ -52,6 +56,14 @@ const confirmDialog = document.getElementById("confirm-dialog");
 const confirmTitleEl = document.getElementById("confirm-dialog-title");
 const confirmMessageEl = document.getElementById("confirm-dialog-message");
 const confirmOkBtn = document.getElementById("confirm-dialog-ok");
+
+const deviceNameDialog = document.getElementById("device-name-dialog");
+const deviceNameTitleEl = document.getElementById("device-name-dialog-title");
+const devDialogMetaEl = document.getElementById("dev-dialog-meta");
+const devDisplayNameInput = document.getElementById("dev-display-name");
+const devSuggestedWrap = document.getElementById("dev-suggested-wrap");
+const devUseSuggestedBtn = document.getElementById("dev-use-suggested-btn");
+const devClearNameBtn = document.getElementById("dev-clear-name-btn");
 
 // Progressive light-dismiss fallback for browsers lacking <dialog closedby="any">
 if (!("closedBy" in HTMLDialogElement.prototype)) {
@@ -593,7 +605,11 @@ function renderDevices() {
     if (!query) return true;
     const haystack = [
       d.ip,
+      d.display_name,
+      d.upnp_name,
       d.hostname,
+      d.vendor,
+      d.mac,
       d.assigned_group,
       ...(Array.isArray(d.sample_domains) ? d.sample_domains : []),
     ]
@@ -619,12 +635,40 @@ function renderDevices() {
 
     const th = document.createElement("th");
     th.scope = "row";
-    th.append(document.createTextNode(device.ip));
-    if (device.hostname || device.assigned_group) {
-      const details = [device.hostname, device.assigned_group ? `→ ${device.assigned_group}` : ""]
-        .filter(Boolean)
-        .join(" · ");
-      th.append(makeEl("span", "device-meta", details));
+
+    const titleRow = makeEl("div", "device-title-row");
+    const primaryLabel = device.display_name || device.ip;
+    titleRow.append(makeEl("span", "device-primary", primaryLabel));
+    const renameBtn = makeEl("button", "btn btn-sm btn-subtle", device.display_name ? "Rename" : "Name");
+    renameBtn.type = "button";
+    renameBtn.setAttribute("aria-label", `Name device ${device.ip}`);
+    renameBtn.addEventListener("click", () =>
+      openDeviceNameModal(device.ip, { assignedGroup: device.assigned_group }),
+    );
+    titleRow.append(renameBtn);
+    th.append(titleRow);
+
+    const autoName = device.upnp_name || device.hostname || "";
+    const metaParts = [];
+    if (device.display_name) metaParts.push(device.ip);
+    if (autoName && autoName !== device.display_name) metaParts.push(autoName);
+    if (device.assigned_group) metaParts.push(`→ ${device.assigned_group}`);
+    if (metaParts.length > 0) {
+      th.append(makeEl("span", "device-meta", metaParts.join(" · ")));
+    }
+
+    if (device.vendor || device.mac || device.is_randomized_mac) {
+      const hintsRow = makeEl("div", "device-hints");
+      if (device.is_randomized_mac) {
+        hintsRow.append(makeEl("span", "badge badge-warn", "Private MAC"));
+      }
+      if (device.vendor && !device.is_randomized_mac) {
+        hintsRow.append(makeEl("span", "chip chip-vendor", device.vendor));
+      }
+      if (device.mac) {
+        hintsRow.append(makeEl("span", "chip chip-mac", device.mac));
+      }
+      th.append(hintsRow);
     }
     tr.append(th);
 
@@ -717,13 +761,97 @@ function renderSuggestedGroups() {
   suggestedGroupsBarEl.hidden = false;
 }
 
-function resolveHostname(ip) {
-  if (state.ipHostnames && state.ipHostnames[ip]) {
-    return state.ipHostnames[ip];
-  }
-  const match = state.devices.find((d) => d.ip === ip && d.hostname);
-  return match ? match.hostname : "";
+function resolveDeviceDetails(ip) {
+  const detail = (state.ipDetails && state.ipDetails[ip]) || null;
+  const tracked = state.devices.find((d) => d.ip === ip) || null;
+  const fallbackHost = (state.ipHostnames && state.ipHostnames[ip]) || "";
+  const displayName = detail?.display_name || tracked?.display_name || "";
+  const upnpName = detail?.upnp_name || tracked?.upnp_name || "";
+  const hostname = detail?.hostname || tracked?.hostname || fallbackHost || "";
+  const mac = detail?.mac || tracked?.mac || "";
+  const vendor = detail?.vendor || tracked?.vendor || "";
+  const isRandomizedMac = Boolean(detail?.is_randomized_mac ?? tracked?.is_randomized_mac);
+  const label = displayName || upnpName || hostname || "";
+  return {
+    ip,
+    displayName,
+    upnpName,
+    hostname,
+    mac,
+    vendor,
+    isRandomizedMac,
+    label,
+  };
 }
+
+function openDeviceNameModal(ip, { assignedGroup = null } = {}) {
+  const info = resolveDeviceDetails(ip);
+  state.namingDeviceIp = ip;
+  state.namingAssignedGroup = assignedGroup;
+  state.namingSuggested = info.upnpName || info.hostname || "";
+
+  deviceNameTitleEl.textContent = `Name Device (${ip})`;
+  devDisplayNameInput.value = info.displayName || "";
+  devClearNameBtn.hidden = !info.displayName;
+
+  devDialogMetaEl.textContent = "";
+  const metaChips = [];
+  if (info.mac) metaChips.push(makeEl("span", "chip chip-mac", info.mac));
+  if (info.isRandomizedMac) {
+    metaChips.push(makeEl("span", "badge badge-warn", "Private MAC"));
+  } else if (info.vendor) {
+    metaChips.push(makeEl("span", "chip chip-vendor", info.vendor));
+  }
+  if (info.upnpName) metaChips.push(makeEl("span", "chip", `UPnP: ${info.upnpName}`));
+  else if (info.hostname) metaChips.push(makeEl("span", "chip", `Host: ${info.hostname}`));
+  if (metaChips.length === 0) {
+    devDialogMetaEl.append(makeEl("span", "muted", `IP: ${ip}`));
+  } else {
+    for (const c of metaChips) devDialogMetaEl.append(c);
+  }
+
+  if (state.namingSuggested && state.namingSuggested !== info.displayName) {
+    devUseSuggestedBtn.textContent = `Use detected: ${state.namingSuggested}`;
+    devSuggestedWrap.hidden = false;
+  } else {
+    devSuggestedWrap.hidden = true;
+  }
+
+  deviceNameDialog.showModal();
+  devDisplayNameInput.focus();
+}
+
+devUseSuggestedBtn.addEventListener("click", () => {
+  if (state.namingSuggested) {
+    devDisplayNameInput.value = state.namingSuggested;
+    devDisplayNameInput.focus();
+  }
+});
+
+deviceNameDialog.addEventListener("close", async () => {
+  const choice = deviceNameDialog.returnValue;
+  deviceNameDialog.returnValue = "";
+  const ip = state.namingDeviceIp;
+  const assignedGroup = state.namingAssignedGroup;
+  state.namingDeviceIp = null;
+  state.namingAssignedGroup = null;
+  if (!ip || (choice !== "save" && choice !== "clear")) return;
+
+  const displayName = choice === "clear" ? "" : devDisplayNameInput.value.trim();
+  try {
+    await apiFetch(`/api/v1/devices/${encodeURIComponent(ip)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        display_name: displayName,
+        assigned_group: assignedGroup || null,
+      }),
+    });
+    showToast(displayName ? `Named ${ip} as "${displayName}"` : `Cleared name for ${ip}`);
+    await loadDashboard();
+  } catch (err) {
+    showAlert(alertBannerEl, err.message);
+  }
+});
 
 function renderGroups() {
   renderSuggestedGroups();
@@ -761,14 +889,33 @@ function renderGroups() {
     } else {
       const chipList = makeEl("div", "chip-list");
       for (const ip of group.ids) {
-        const host = resolveHostname(ip);
+        const info = resolveDeviceDetails(ip);
         const chip = makeEl("span", "chip");
-        if (host) {
-          chip.append(document.createTextNode(host));
+        const tooltipParts = [ip];
+        if (info.vendor) tooltipParts.push(info.vendor);
+        if (info.mac) tooltipParts.push(info.mac);
+        if (info.upnpName && info.upnpName !== info.label) tooltipParts.push(info.upnpName);
+        chip.title = tooltipParts.join(" · ");
+
+        if (info.label) {
+          chip.append(document.createTextNode(info.label));
           chip.append(makeEl("span", "chip-host", `(${ip})`));
+        } else if (info.vendor && !info.isRandomizedMac) {
+          chip.append(document.createTextNode(ip));
+          chip.append(makeEl("span", "chip-host", `· ${info.vendor}`));
         } else {
           chip.textContent = ip;
         }
+
+        const editBtn = makeEl("button", "chip-edit", "✎");
+        editBtn.type = "button";
+        editBtn.setAttribute("aria-label", `Name or rename ${ip}`);
+        editBtn.title = "Name or rename device";
+        editBtn.addEventListener("click", () =>
+          openDeviceNameModal(ip, { assignedGroup: group.name }),
+        );
+        chip.append(editBtn);
+
         if (group.ids.length > 1) {
           const removeBtn = makeEl("button", "chip-remove", "×");
           removeBtn.type = "button";
@@ -776,7 +923,7 @@ function renderGroups() {
           removeBtn.addEventListener("click", () => {
             openConfirm({
               title: "Remove IP from group?",
-              message: `Remove ${host ? `${host} (${ip})` : ip} from "${group.name}"? If it appears again, Guardian will surface it as a new device.`,
+              message: `Remove ${info.label ? `${info.label} (${ip})` : ip} from "${group.name}"? If it appears again, Guardian will surface it as a new device.`,
               confirmLabel: "Remove IP",
               onConfirm: async () => {
                 const target = group.slug || group.name;
@@ -933,6 +1080,7 @@ async function loadDashboard() {
       const groupsData = await apiFetch("/api/v1/groups");
       state.groups = groupsData.groups || [];
       state.ipHostnames = groupsData.ip_hostnames || {};
+      state.ipDetails = groupsData.ip_details || {};
       renderGroups();
     } catch (grpErr) {
       showAlert(alertBannerEl, grpErr.message);
@@ -1019,6 +1167,8 @@ async function loadSettings() {
     document.getElementById("set-poll-interval").value = String(s.poll_interval_seconds || 60);
     document.getElementById("set-ignore-ips").value = s.ignore_ips || "";
     document.getElementById("set-auto-create").checked = Boolean(s.auto_create_clients);
+    document.getElementById("set-lan-discovery").checked = s.enable_lan_discovery !== false;
+    document.getElementById("set-online-oui").checked = s.enable_online_oui !== false;
     document.getElementById("set-key-preview").textContent = s.api_key_preview || "Not set";
   } catch (err) {
     showAlert(alertBannerEl, err.message);
@@ -1109,6 +1259,8 @@ document.getElementById("settings-poller-form").addEventListener("submit", async
         poll_interval_seconds: Number(document.getElementById("set-poll-interval").value),
         ignore_ips: document.getElementById("set-ignore-ips").value.trim(),
         auto_create_clients: document.getElementById("set-auto-create").checked,
+        enable_lan_discovery: document.getElementById("set-lan-discovery").checked,
+        enable_online_oui: document.getElementById("set-online-oui").checked,
       }),
     });
     showToast("Poller settings saved");

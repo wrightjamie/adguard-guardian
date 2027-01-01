@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     poll_interval_seconds: int = Field(default=60, alias="POLL_INTERVAL_SECONDS", ge=5)
     auto_create_clients: bool = Field(default=True, alias="AUTO_CREATE_CLIENTS")
     ignore_ips_raw: str = Field(default="127.0.0.1,::1", alias="IGNORE_IPS")
+    enable_lan_discovery: bool = Field(default=True, alias="ENABLE_LAN_DISCOVERY")
+    enable_online_oui: bool = Field(default=True, alias="ENABLE_ONLINE_OUI")
 
     data_dir: Path = Field(default=Path("/app/data"), alias="DATA_DIR")
     tz: str = Field(default="Europe/Dublin", alias="TZ")

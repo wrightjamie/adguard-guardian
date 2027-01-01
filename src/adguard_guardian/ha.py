@@ -57,10 +57,13 @@ class HomeAssistantNotifier:
         ip: str,
         hostname: str | None,
         domains: list[str],
+        *,
+        vendor: str | None = None,
     ) -> dict[str, Any]:
         """Build the HA notify service payload with AG_* action identifiers."""
         _, _, _, action_groups, include_flag = self._effective()
-        label = f"{ip} ({hostname})" if hostname else ip
+        details = [part for part in (hostname, vendor) if part]
+        label = f"{ip} ({' · '.join(details)})" if details else ip
         dns_summary = ", ".join(domains[:5]) if domains else "no queries yet"
         tag = f"adguard_guardian_{ip.replace('.', '_').replace(':', '_')}"
 
@@ -95,6 +98,8 @@ class HomeAssistantNotifier:
         ip: str,
         hostname: str | None,
         domains: list[str],
+        *,
+        vendor: str | None = None,
     ) -> bool:
         """Send an actionable notification for an unknown device."""
         ha_url, ha_token, services, _, _ = self._effective()
@@ -105,7 +110,7 @@ class HomeAssistantNotifier:
             )
             return False
 
-        payload = self.build_payload(ip, hostname, domains)
+        payload = self.build_payload(ip, hostname, domains, vendor=vendor)
         return await self._post_to_services(ha_url, ha_token, services, payload)
 
     async def send_test_notification(

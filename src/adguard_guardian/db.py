@@ -49,6 +49,8 @@ class RuntimeConfig:
     notify_include_flag: bool
     api_key: str
     tz: str
+    enable_lan_discovery: bool = True
+    enable_online_oui: bool = True
     groups: list[dict[str, Any]] = field(default_factory=list)
 
     @property
@@ -98,7 +100,12 @@ class GuardianDB:
                 CREATE TABLE IF NOT EXISTS devices (
                     ip TEXT PRIMARY KEY,
                     hostname TEXT,
+                    display_name TEXT,
                     source TEXT,
+                    mac TEXT,
+                    vendor TEXT,
+                    upnp_name TEXT,
+                    is_randomized_mac INTEGER NOT NULL DEFAULT 0,
                     sample_domains TEXT NOT NULL DEFAULT '[]',
                     status TEXT NOT NULL DEFAULT 'pending',
                     assigned_group TEXT,
@@ -106,6 +113,30 @@ class GuardianDB:
                     last_seen TEXT NOT NULL,
                     notified_at TEXT,
                     seen_count INTEGER NOT NULL DEFAULT 1
+                )
+                """
+            )
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(devices)").fetchall()
+            }
+            migrations = [
+                ("display_name", "TEXT"),
+                ("mac", "TEXT"),
+                ("vendor", "TEXT"),
+                ("upnp_name", "TEXT"),
+                ("is_randomized_mac", "INTEGER NOT NULL DEFAULT 0"),
+            ]
+            for col_name, col_def in migrations:
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE devices ADD COLUMN {col_name} {col_def}")
+
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS oui_cache (
+                    prefix TEXT PRIMARY KEY,
+                    vendor TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 )
                 """
             )
@@ -254,6 +285,10 @@ class GuardianDB:
             notify_include_flag=pick_bool("notify_include_flag", env_settings.notify_include_flag),
             api_key=pick("api_key", env_settings.guardian_api_token).strip(),
             tz=env_settings.tz,
+            enable_lan_discovery=pick_bool(
+                "enable_lan_discovery", env_settings.enable_lan_discovery
+            ),
+            enable_online_oui=pick_bool("enable_online_oui", env_settings.enable_online_oui),
             groups=groups,
         )
 
@@ -405,11 +440,37 @@ class GuardianDB:
         return self.list_groups()
 
     # ------------------------------------------------------------------
+    # OUI Cache
+    # ------------------------------------------------------------------
+    def get_oui_vendor(self, prefix: str) -> str | None:
+        cleaned = prefix.strip().upper()[:6]
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT vendor FROM oui_cache WHERE prefix = ?",
+                (cleaned,),
+            ).fetchone()
+        return str(row["vendor"]) if row is not None else None
+
+    def set_oui_vendor(self, prefix: str, vendor: str) -> None:
+        cleaned = prefix.strip().upper()[:6]
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO oui_cache (prefix, vendor, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(prefix) DO UPDATE SET vendor = excluded.vendor, updated_at = excluded.updated_at
+                """,
+                (cleaned, vendor.strip(), _utcnow_iso()),
+            )
+            conn.commit()
+
+    # ------------------------------------------------------------------
     # Devices
     # ------------------------------------------------------------------
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         data = dict(row)
+        data["is_randomized_mac"] = bool(data.get("is_randomized_mac"))
         try:
             domains = json.loads(data.get("sample_domains") or "[]")
             data["sample_domains"] = domains if isinstance(domains, list) else []
@@ -423,6 +484,11 @@ class GuardianDB:
         hostname: str | None = None,
         source: str | None = None,
         sample_domains: list[str] | None = None,
+        *,
+        mac: str | None = None,
+        vendor: str | None = None,
+        upnp_name: str | None = None,
+        is_randomized_mac: bool = False,
     ) -> dict[str, Any]:
         """Insert a newly discovered unknown device or refresh an existing record."""
         now = _utcnow_iso()
@@ -434,11 +500,23 @@ class GuardianDB:
                 conn.execute(
                     """
                     INSERT INTO devices (
-                        ip, hostname, source, sample_domains, status,
-                        assigned_group, first_seen, last_seen, notified_at, seen_count
-                    ) VALUES (?, ?, ?, ?, 'pending', NULL, ?, ?, NULL, 1)
+                        ip, hostname, source, mac, vendor, upnp_name, is_randomized_mac,
+                        sample_domains, status, assigned_group, first_seen, last_seen,
+                        notified_at, seen_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, NULL, 1)
                     """,
-                    (ip, hostname, source, json.dumps(new_domains[:5]), now, now),
+                    (
+                        ip,
+                        hostname,
+                        source,
+                        mac,
+                        vendor,
+                        upnp_name,
+                        1 if is_randomized_mac else 0,
+                        json.dumps(new_domains[:5]),
+                        now,
+                        now,
+                    ),
                 )
             else:
                 merged_domains: list[str] = []
@@ -462,11 +540,19 @@ class GuardianDB:
                     assigned_group = None
                     notified_at = None
 
+                next_randomized = (
+                    1 if is_randomized_mac else (int(existing["is_randomized_mac"] or 0) if not mac else 0)
+                )
+
                 conn.execute(
                     """
                     UPDATE devices
                     SET hostname = COALESCE(NULLIF(?, ''), hostname),
                         source = COALESCE(NULLIF(?, ''), source),
+                        mac = COALESCE(NULLIF(?, ''), mac),
+                        vendor = COALESCE(NULLIF(?, ''), vendor),
+                        upnp_name = COALESCE(NULLIF(?, ''), upnp_name),
+                        is_randomized_mac = ?,
                         sample_domains = ?,
                         status = ?,
                         assigned_group = ?,
@@ -478,6 +564,10 @@ class GuardianDB:
                     (
                         hostname or "",
                         source or "",
+                        mac or "",
+                        vendor or "",
+                        upnp_name or "",
+                        next_randomized,
                         json.dumps(merged_domains),
                         status,
                         assigned_group,
@@ -485,6 +575,104 @@ class GuardianDB:
                         notified_at,
                         ip,
                     ),
+                )
+            conn.commit()
+            row = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()
+            assert row is not None
+            return self._row_to_dict(row)
+
+    def update_device_hints(
+        self,
+        ip: str,
+        *,
+        mac: str | None = None,
+        vendor: str | None = None,
+        upnp_name: str | None = None,
+        is_randomized_mac: bool | None = None,
+        assigned_group: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Persist LAN discovery hints for a device without altering display_name or status."""
+        if not any((mac, vendor, upnp_name, is_randomized_mac is not None)):
+            return self.get_device(ip)
+
+        now = _utcnow_iso()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()
+            if existing is None:
+                if not assigned_group:
+                    return None
+                conn.execute(
+                    """
+                    INSERT INTO devices (
+                        ip, hostname, source, mac, vendor, upnp_name, is_randomized_mac,
+                        sample_domains, status, assigned_group, first_seen, last_seen,
+                        notified_at, seen_count
+                    ) VALUES (?, NULL, 'adguard', ?, ?, ?, ?, '[]', 'assigned', ?, ?, ?, NULL, 1)
+                    """,
+                    (
+                        ip,
+                        mac,
+                        vendor,
+                        upnp_name,
+                        1 if is_randomized_mac else 0,
+                        assigned_group,
+                        now,
+                        now,
+                    ),
+                )
+            else:
+                next_rand = (
+                    (1 if is_randomized_mac else 0)
+                    if is_randomized_mac is not None
+                    else int(existing["is_randomized_mac"] or 0)
+                )
+                conn.execute(
+                    """
+                    UPDATE devices
+                    SET mac = COALESCE(NULLIF(?, ''), mac),
+                        vendor = COALESCE(NULLIF(?, ''), vendor),
+                        upnp_name = COALESCE(NULLIF(?, ''), upnp_name),
+                        is_randomized_mac = ?
+                    WHERE ip = ?
+                    """,
+                    (mac or "", vendor or "", upnp_name or "", next_rand, ip),
+                )
+            conn.commit()
+            row = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()
+            return self._row_to_dict(row) if row is not None else None
+
+    def set_device_name(
+        self,
+        ip: str,
+        display_name: str | None,
+        *,
+        assigned_group: str | None = None,
+    ) -> dict[str, Any]:
+        """Set or clear the user-friendly display name for a device IP."""
+        cleaned = (display_name or "").strip()[:80] or None
+        now = _utcnow_iso()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()
+            if existing is None:
+                status = "assigned" if assigned_group else "pending"
+                conn.execute(
+                    """
+                    INSERT INTO devices (
+                        ip, hostname, display_name, source, sample_domains, status,
+                        assigned_group, first_seen, last_seen, notified_at, seen_count
+                    ) VALUES (?, NULL, ?, 'manual', '[]', ?, ?, ?, ?, NULL, 1)
+                    """,
+                    (ip, cleaned, status, assigned_group, now, now),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE devices
+                    SET display_name = ?,
+                        last_seen = ?
+                    WHERE ip = ?
+                    """,
+                    (cleaned, now, ip),
                 )
             conn.commit()
             row = conn.execute("SELECT * FROM devices WHERE ip = ?", (ip,)).fetchone()

@@ -12,6 +12,7 @@ from typing import Any
 from adguard_guardian.adguard import AdGuardClient, AdGuardError, is_ip_known
 from adguard_guardian.config import Settings
 from adguard_guardian.db import GuardianDB
+from adguard_guardian.discovery import LanDiscoveryService
 from adguard_guardian.ha import HomeAssistantNotifier
 
 logger = logging.getLogger(__name__)
@@ -54,18 +55,20 @@ class DevicePoller:
         adguard: AdGuardClient,
         db: GuardianDB,
         notifier: HomeAssistantNotifier,
+        discovery: LanDiscoveryService | None = None,
     ) -> None:
         self.settings = settings
         self.adguard = adguard
         self.db = db
         self.notifier = notifier
+        self.discovery = discovery
         self.last_poll_at: str | None = None
         self.last_error: str | None = None
         self.last_result: PollResult | None = None
         self.adguard_reachable: bool | None = None
         self._poll_lock = asyncio.Lock()
 
-    async def poll_once(self) -> PollResult:
+    async def poll_once(self, *, force_discovery: bool = False) -> PollResult:
         """Run one discovery + reconciliation cycle."""
         async with self._poll_lock:
             result = PollResult(polled_at=_utcnow_iso())
@@ -101,6 +104,36 @@ class DevicePoller:
 
             persistent = clients_payload["clients"]
             auto_clients = clients_payload["auto_clients"]
+
+            lan_hints: dict[str, dict[str, Any]] = {}
+            if self.discovery is not None:
+                try:
+                    lan_hints = await self.discovery.discover(
+                        self.db,
+                        enable_lan_discovery=cfg.enable_lan_discovery,
+                        enable_online_oui=cfg.enable_online_oui,
+                        force_ssdp=force_discovery,
+                    )
+                except Exception as exc:
+                    logger.debug("LAN discovery skipped due to error: %s", exc)
+
+            # Persist LAN hints for already-assigned persistent client IPs too.
+            for client in persistent:
+                client_name = str(client.get("name") or "").strip()
+                if not client_name:
+                    continue
+                for ident in client.get("ids") or []:
+                    ip_str = str(ident).strip()
+                    hint = lan_hints.get(ip_str)
+                    if hint:
+                        self.db.update_device_hints(
+                            ip_str,
+                            mac=hint.get("mac"),
+                            vendor=hint.get("vendor"),
+                            upnp_name=hint.get("upnp_name"),
+                            is_randomized_mac=bool(hint.get("is_randomized_mac")),
+                            assigned_group=client_name,
+                        )
 
             # Reconcile pending/flagged devices that were assigned directly in AdGuard UI.
             for tracked in self.db.list_devices():
@@ -140,19 +173,25 @@ class DevicePoller:
 
                 result.unknown_found += 1
                 domains = await self.adguard.get_recent_domains(ip)
+                hint = lan_hints.get(ip) or {}
                 device = self.db.upsert_seen_device(
                     ip=ip,
                     hostname=meta.get("hostname"),
                     source=meta.get("source"),
                     sample_domains=domains,
+                    mac=hint.get("mac"),
+                    vendor=hint.get("vendor"),
+                    upnp_name=hint.get("upnp_name"),
+                    is_randomized_mac=bool(hint.get("is_randomized_mac")),
                 )
 
                 if device["status"] == "pending" and not device.get("notified_at"):
                     result.new_ips.append(ip)
                     sent = await self.notifier.notify_unknown_device(
                         ip=ip,
-                        hostname=device.get("hostname"),
+                        hostname=device.get("upnp_name") or device.get("hostname"),
                         domains=device.get("sample_domains") or domains,
+                        vendor=device.get("vendor"),
                     )
                     if sent:
                         self.db.mark_notified(ip)

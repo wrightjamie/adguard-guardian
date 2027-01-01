@@ -25,6 +25,7 @@ from adguard_guardian.adguard import (
 )
 from adguard_guardian.config import Settings
 from adguard_guardian.db import VALID_STATUSES, GuardianDB
+from adguard_guardian.discovery import LanDiscoveryService
 from adguard_guardian.ha import HomeAssistantNotifier
 from adguard_guardian.poller import DevicePoller
 from adguard_guardian.security import (
@@ -46,6 +47,14 @@ class ClassifyRequest(BaseModel):
     ip: str | None = None
     action: Literal["assign", "flag", "ignore"] | None = None
     group: str | None = None
+    display_name: str | None = Field(default=None, max_length=80)
+
+
+class DeviceNameRequest(BaseModel):
+    """Set or clear a friendly display name for a device IP."""
+
+    display_name: str = Field(default="", max_length=80)
+    assigned_group: str | None = None
 
 
 class ServicesUpdateRequest(BaseModel):
@@ -136,6 +145,8 @@ class SettingsUpdateRequest(BaseModel):
     auto_create_clients: bool | None = None
     ignore_ips: str | None = None
     notify_include_flag: bool | None = None
+    enable_lan_discovery: bool | None = None
+    enable_online_oui: bool | None = None
 
 
 def _validate_ip(raw_ip: str) -> str:
@@ -202,6 +213,7 @@ def create_app(
     start_poller: bool = True,
     adguard_client: AdGuardClient | None = None,
     notifier: HomeAssistantNotifier | None = None,
+    discovery: LanDiscoveryService | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application."""
     cfg = settings or Settings()
@@ -221,7 +233,8 @@ def create_app(
         cfg,
         config_provider=lambda: db.get_all_runtime_config(cfg),
     )
-    poller = DevicePoller(cfg, adguard, db, ha_notifier)
+    lan_discovery = discovery or LanDiscoveryService()
+    poller = DevicePoller(cfg, adguard, db, ha_notifier, discovery=lan_discovery)
 
     def _sync_adguard_client() -> None:
         if adguard._external_client is not None:
@@ -317,6 +330,7 @@ def create_app(
     app.state.db = db
     app.state.adguard = adguard
     app.state.notifier = ha_notifier
+    app.state.discovery = lan_discovery
     app.state.poller = poller
 
     # ------------------------------------------------------------------
@@ -486,6 +500,8 @@ def create_app(
             "auto_create_clients": rt.auto_create_clients,
             "ignore_ips": ", ".join(sorted(rt.ignore_ips)),
             "notify_include_flag": rt.notify_include_flag,
+            "enable_lan_discovery": rt.enable_lan_discovery,
+            "enable_online_oui": rt.enable_online_oui,
             "api_key_preview": _mask_key(rt.api_key),
             "has_api_key": bool(rt.api_key),
         }
@@ -515,6 +531,13 @@ def create_app(
             db.set_config("ignore_ips", ",".join(_parse_services_csv(payload.ignore_ips)))
         if payload.notify_include_flag is not None:
             db.set_config("notify_include_flag", "true" if payload.notify_include_flag else "false")
+        if payload.enable_lan_discovery is not None:
+            db.set_config(
+                "enable_lan_discovery",
+                "true" if payload.enable_lan_discovery else "false",
+            )
+        if payload.enable_online_oui is not None:
+            db.set_config("enable_online_oui", "true" if payload.enable_online_oui else "false")
 
         _sync_adguard_client()
         return await get_settings()
@@ -592,7 +615,7 @@ def create_app(
 
     @app.post("/api/v1/poll", dependencies=[Depends(require_auth)])
     async def trigger_poll() -> dict[str, Any]:
-        result = await poller.poll_once()
+        result = await poller.poll_once(force_discovery=True)
         return result.to_dict()
 
     @app.get("/api/v1/devices", dependencies=[Depends(require_auth)])
@@ -605,6 +628,21 @@ def create_app(
                 detail=f"Invalid status filter: {device_status!r}",
             )
         return {"devices": db.list_devices(status=device_status)}
+
+    @app.put("/api/v1/devices/{ip}", dependencies=[Depends(require_auth)])
+    async def update_device_name(ip: str, payload: DeviceNameRequest) -> dict[str, Any]:
+        validated_ip = _validate_ip(ip)
+        assigned_group = (
+            db.get_all_runtime_config(cfg).resolve_group_name(payload.assigned_group)
+            if payload.assigned_group
+            else None
+        )
+        device = db.set_device_name(
+            validated_ip,
+            payload.display_name,
+            assigned_group=assigned_group,
+        )
+        return {"device": device}
 
     @app.post("/api/v1/actions/classify", dependencies=[Depends(require_auth)])
     async def classify_device(payload: ClassifyRequest) -> dict[str, Any]:
@@ -625,10 +663,14 @@ def create_app(
 
         if action == "flag":
             device = db.set_status(ip, "flagged", assigned_group=None)
+            if payload.display_name is not None:
+                device = db.set_device_name(ip, payload.display_name)
             return {"action": "flag", "device": device}
 
         if action == "ignore":
             device = db.set_status(ip, "ignored", assigned_group=None)
+            if payload.display_name is not None:
+                device = db.set_device_name(ip, payload.display_name)
             return {"action": "ignore", "device": device}
 
         if not raw_group or not raw_group.strip():
@@ -646,6 +688,8 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
         device = db.set_status(ip, "assigned", assigned_group=group_name)
+        if payload.display_name is not None:
+            device = db.set_device_name(ip, payload.display_name, assigned_group=group_name)
         return {
             "action": "assign",
             "group": group_name,
@@ -713,19 +757,48 @@ def create_app(
                 }
             )
 
-        ip_hostnames: dict[str, str] = {}
+        auto_map: dict[str, str] = {}
         for auto in data["auto_clients"]:
             ip = str(auto.get("ip") or "").strip()
             hostname = str(auto.get("name") or "").strip()
             if ip and hostname:
-                ip_hostnames[ip] = hostname
+                auto_map[ip] = hostname
+
+        tracked_map: dict[str, dict[str, Any]] = {}
         for tracked in db.list_devices():
             ip = str(tracked.get("ip") or "").strip()
-            hostname = str(tracked.get("hostname") or "").strip()
-            if ip and hostname and ip not in ip_hostnames:
-                ip_hostnames[ip] = hostname
+            if ip:
+                tracked_map[ip] = tracked
 
-        return {"groups": groups_out, "ip_hostnames": ip_hostnames}
+        all_ips = set(auto_map.keys()) | set(tracked_map.keys())
+        for grp in groups_out:
+            for ident in grp.get("ids") or []:
+                s = str(ident).strip()
+                if "/" not in s:
+                    all_ips.add(s)
+
+        ip_hostnames: dict[str, str] = {}
+        ip_details: dict[str, dict[str, Any]] = {}
+        for ip in all_ips:
+            t = tracked_map.get(ip) or {}
+            display_name = str(t.get("display_name") or "").strip()
+            upnp_name = str(t.get("upnp_name") or "").strip()
+            auto_name = auto_map.get(ip, "")
+            hostname = str(t.get("hostname") or "").strip()
+            label = display_name or auto_name or upnp_name or hostname
+            if label:
+                ip_hostnames[ip] = label
+            ip_details[ip] = {
+                "display_name": display_name or None,
+                "hostname": auto_name or hostname or None,
+                "upnp_name": upnp_name or None,
+                "mac": t.get("mac"),
+                "vendor": t.get("vendor"),
+                "is_randomized_mac": bool(t.get("is_randomized_mac")),
+                "label": label or None,
+            }
+
+        return {"groups": groups_out, "ip_hostnames": ip_hostnames, "ip_details": ip_details}
 
     @app.post(
         "/api/v1/groups",

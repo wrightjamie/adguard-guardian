@@ -343,7 +343,7 @@
               <input
                 id="device-search"
                 type="search"
-                placeholder="Search IP, hostname, or DNS clue…"
+                placeholder="Search name, IP, vendor, MAC, or DNS clue…"
                 aria-label="Search devices"
               />
               <select
@@ -520,6 +520,16 @@
                   <input id="set-auto-create" type="checkbox" />
                   <span>Auto-create missing AdGuard persistent clients when assigning</span>
                 </label>
+                <label class="checkbox-row">
+                  <input id="set-lan-discovery" type="checkbox" />
+                  <span>
+                    Discover local MAC addresses &amp; UPnP device names (requires host networking)
+                  </span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="set-online-oui" type="checkbox" />
+                  <span>Look up unknown MAC vendors online (prefix-only, cached in SQLite)</span>
+                </label>
                 <div>
                   <button type="submit" class="btn btn-primary">Save Poller Settings</button>
                 </div>
@@ -560,6 +570,34 @@
         </div>
       </div>
     </main>
+
+    <!-- Device Name Modal -->
+    <dialog id="device-name-dialog" aria-labelledby="device-name-dialog-title" closedby="any">
+      <h1 id="device-name-dialog-title">Name Device</h1>
+      <div id="dev-dialog-meta" class="dialog-meta-box"></div>
+      <form id="device-name-form" method="dialog" class="dialog-form">
+        <div class="field">
+          <label for="dev-display-name">Friendly Name</label>
+          <input
+            id="dev-display-name"
+            type="text"
+            maxlength="80"
+            placeholder="e.g. Kitchen TV, Son's iPad, Brother Printer"
+            autocomplete="off"
+          />
+        </div>
+        <div id="dev-suggested-wrap" class="inline-actions" hidden>
+          <button id="dev-use-suggested-btn" type="button" class="btn btn-sm"></button>
+        </div>
+        <div class="dialog-actions">
+          <button type="submit" value="cancel" class="btn" formnovalidate>Cancel</button>
+          <button id="dev-clear-name-btn" type="submit" value="clear" class="btn" formnovalidate>
+            Clear Name
+          </button>
+          <button type="submit" value="save" class="btn btn-primary">Save Name</button>
+        </div>
+      </form>
+    </dialog>
 
     <!-- Group Add/Edit Modal -->
     <dialog id="group-dialog" aria-labelledby="group-dialog-title" closedby="any">

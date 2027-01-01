@@ -215,3 +215,66 @@ async def test_groups_endpoint_includes_ip_hostnames(tmp_path: Path) -> None:
         assert hostnames["192.168.1.10"] == "homelab-nas"
         assert hostnames["192.168.1.11"] == "homeassistant"
 
+
+@respx.mock
+async def test_device_naming_endpoints_and_group_details(tmp_path: Path) -> None:
+    respx.get(f"{AG_BASE}/control/clients").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "clients": [{"name": "Smart TVs", "ids": ["192.168.1.30"]}],
+                "auto_clients": [{"ip": "192.168.1.30", "name": "auto-tv-name"}],
+            },
+        )
+    )
+    respx.post(f"{AG_BASE}/control/clients/update").mock(
+        return_value=httpx.Response(200, text="OK")
+    )
+
+    app = create_app(_make_settings(tmp_path), start_poller=False)
+    app.state.db.upsert_seen_device(
+        "192.168.1.31",
+        mac="28:E6:A9:2C:F2:8C",
+        vendor="Samsung",
+        upnp_name="Living Room TV",
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # Name an existing group IP
+        r1 = await client.put(
+            "/api/v1/devices/192.168.1.30",
+            headers=AUTH,
+            json={"display_name": "Kitchen TV", "assigned_group": "tvs"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["device"]["display_name"] == "Kitchen TV"
+        assert r1.json()["device"]["status"] == "assigned"
+        assert r1.json()["device"]["assigned_group"] == "Smart TVs"
+
+        # Classify + name in one call
+        r2 = await client.post(
+            "/api/v1/actions/classify",
+            headers=AUTH,
+            json={"ip": "192.168.1.31", "action": "assign", "group": "tvs", "display_name": "Lounge TV"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["device"]["display_name"] == "Lounge TV"
+
+        # Groups endpoint prioritizes display_name over auto_clients name
+        g_resp = await client.get("/api/v1/groups", headers=AUTH)
+        assert g_resp.status_code == 200
+        g_data = g_resp.json()
+        assert g_data["ip_hostnames"]["192.168.1.30"] == "Kitchen TV"
+        assert g_data["ip_details"]["192.168.1.31"]["vendor"] == "Samsung"
+        assert g_data["ip_details"]["192.168.1.31"]["upnp_name"] == "Living Room TV"
+
+        # Clear device name
+        r3 = await client.put(
+            "/api/v1/devices/192.168.1.30",
+            headers=AUTH,
+            json={"display_name": ""},
+        )
+        assert r3.status_code == 200
+        assert r3.json()["device"]["display_name"] is None
+
