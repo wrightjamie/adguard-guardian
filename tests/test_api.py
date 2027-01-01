@@ -309,3 +309,48 @@ async def test_group_icons_in_groups_endpoint(tmp_path: Path) -> None:
         assert by_slug["daughter"]["icon"] == "👧"
         assert by_slug["iot"]["icon"] == "💡"
 
+
+@respx.mock
+async def test_group_ip_ranges_and_proposed_device_category(tmp_path: Path) -> None:
+    from adguard_guardian.security import hash_password
+
+    respx.get(f"{AG_BASE}/control/clients").mock(
+        return_value=httpx.Response(200, json={"clients": [], "auto_clients": []})
+    )
+    app = create_app(_make_settings(tmp_path), start_poller=False)
+    app.state.db.set_admin("admin", hash_password("secret-pw-123"))
+    app.state.db.upsert_seen_device("192.168.0.44", hostname="sons-ipad")
+    app.state.db.upsert_seen_device("192.168.0.210", hostname="unknown-phone")
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        login = await client.post(
+            "/api/v1/auth/login",
+            json={"username": "admin", "password": "secret-pw-123"},
+        )
+        assert login.status_code == 200
+
+        # Invalid range rejected with 400
+        bad = await client.put(
+            "/api/v1/groups/son",
+            json={"ip_range": "192.168.0.60-40"},
+        )
+        assert bad.status_code == 400
+
+        # Valid range saved
+        ok = await client.put(
+            "/api/v1/groups/son",
+            json={"ip_range": "192.168.0.40-49"},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["group"]["ip_range"] == "192.168.0.40-49"
+
+        # Devices endpoint enriches matching IPs with proposed_group
+        devs = await client.get("/api/v1/devices", headers=AUTH)
+        assert devs.status_code == 200
+        by_ip = {d["ip"]: d for d in devs.json()["devices"]}
+        assert by_ip["192.168.0.44"]["proposed_group"] == "Son's Devices"
+        assert by_ip["192.168.0.44"]["proposed_group_slug"] == "son"
+        assert by_ip["192.168.0.44"]["proposed_group_icon"] == "👦"
+        assert by_ip["192.168.0.210"]["proposed_group"] is None
+

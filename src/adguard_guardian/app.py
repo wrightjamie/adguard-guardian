@@ -24,7 +24,12 @@ from adguard_guardian.adguard import (
     LastIdentifierError,
 )
 from adguard_guardian.config import Settings
-from adguard_guardian.db import VALID_STATUSES, GuardianDB, default_icon_for_group
+from adguard_guardian.db import (
+    VALID_STATUSES,
+    GuardianDB,
+    default_icon_for_group,
+    propose_group_for_ip,
+)
 from adguard_guardian.discovery import LanDiscoveryService
 from adguard_guardian.ha import HomeAssistantNotifier
 from adguard_guardian.poller import DevicePoller
@@ -99,6 +104,7 @@ class GroupInput(BaseModel):
     name: str
     notify_action: bool = False
     icon: str = Field(default="", max_length=16)
+    ip_range: str = Field(default="", max_length=255)
 
 
 class GroupUpdateInput(BaseModel):
@@ -106,6 +112,7 @@ class GroupUpdateInput(BaseModel):
     notify_action: bool | None = None
     sort_order: int | None = None
     icon: str | None = Field(default=None, max_length=16)
+    ip_range: str | None = Field(default=None, max_length=255)
 
 
 class TestAdGuardRequest(BaseModel):
@@ -629,7 +636,14 @@ def create_app(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Invalid status filter: {device_status!r}",
             )
-        return {"devices": db.list_devices(status=device_status)}
+        rt = db.get_all_runtime_config(cfg)
+        devices = db.list_devices(status=device_status)
+        for dev in devices:
+            proposed = propose_group_for_ip(dev["ip"], rt.groups)
+            dev["proposed_group"] = proposed["name"] if proposed else None
+            dev["proposed_group_slug"] = proposed["slug"] if proposed else None
+            dev["proposed_group_icon"] = proposed["icon"] if proposed else None
+        return {"devices": devices}
 
     @app.put("/api/v1/devices/{ip}", dependencies=[Depends(require_auth)])
     async def update_device_name(ip: str, payload: DeviceNameRequest) -> dict[str, Any]:
@@ -730,6 +744,7 @@ def create_app(
                     "notify_action": bool(grp.get("notify_action")),
                     "sort_order": grp.get("sort_order", 0),
                     "icon": grp.get("icon") or default_icon_for_group(grp["slug"], name),
+                    "ip_range": grp.get("ip_range") or "",
                     "configured": True,
                     "exists": client is not None,
                     "ids": list(client.get("ids") or []) if client else [],
@@ -751,6 +766,7 @@ def create_app(
                     "notify_action": False,
                     "sort_order": 999,
                     "icon": default_icon_for_group("", name),
+                    "ip_range": "",
                     "configured": False,
                     "exists": True,
                     "ids": list(client.get("ids") or []),
@@ -816,6 +832,7 @@ def create_app(
                 payload.name,
                 notify_action=payload.notify_action,
                 icon=payload.icon,
+                ip_range=payload.ip_range,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -835,6 +852,7 @@ def create_app(
                 notify_action=payload.notify_action,
                 sort_order=payload.sort_order,
                 icon=payload.icon,
+                ip_range=payload.ip_range,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

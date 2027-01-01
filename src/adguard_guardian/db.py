@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import sqlite3
@@ -49,6 +50,82 @@ def default_icon_for_group(slug: str, name: str = "") -> str:
     if any(k in lower_name for k in ("guest", "visitor")):
         return "👥"
     return "📁"
+
+
+def _parse_range_token(token: str) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Parse a single IP, CIDR, ``start-end``, or ``a.b.c.start-end`` token."""
+    cleaned = token.strip()
+    if not cleaned:
+        raise ValueError("Empty IP range token.")
+
+    if "/" in cleaned:
+        net = ipaddress.ip_network(cleaned, strict=False)
+        return net.network_address, net.broadcast_address
+
+    if "-" in cleaned:
+        left, right = cleaned.split("-", 1)
+        start_ip = ipaddress.ip_address(left.strip())
+        right_str = right.strip()
+        if right_str.isdigit() and isinstance(start_ip, ipaddress.IPv4Address):
+            end_octet = int(right_str)
+            if not 0 <= end_octet <= 255:
+                raise ValueError(f"Invalid IPv4 octet in range: {cleaned!r}")
+            octets = str(start_ip).split(".")
+            end_ip = ipaddress.ip_address(f"{octets[0]}.{octets[1]}.{octets[2]}.{end_octet}")
+        else:
+            end_ip = ipaddress.ip_address(right_str)
+        if type(start_ip) is not type(end_ip):
+            raise ValueError(f"Mixed IPv4/IPv6 in range: {cleaned!r}")
+        if int(start_ip) > int(end_ip):
+            raise ValueError(f"Range start is greater than end: {cleaned!r}")
+        return start_ip, end_ip
+
+    single = ipaddress.ip_address(cleaned)
+    return single, single
+
+
+def validate_ip_range_spec(raw: str) -> str:
+    """Validate and normalize a comma-separated IP range specification."""
+    tokens = [part.strip() for part in str(raw or "").split(",") if part.strip()]
+    if not tokens:
+        return ""
+    for token in tokens:
+        try:
+            _parse_range_token(token)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid IP range '{token}'. Use an IP, CIDR (192.168.0.64/28), or range (192.168.0.40-49)."
+            ) from exc
+    return ", ".join(tokens)
+
+
+def ip_matches_range_spec(ip: str, spec: str) -> bool:
+    """Return True if ``ip`` falls within any token in ``spec``."""
+    if not spec or not spec.strip():
+        return False
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return False
+    for token in spec.split(","):
+        cleaned = token.strip()
+        if not cleaned:
+            continue
+        try:
+            start_ip, end_ip = _parse_range_token(cleaned)
+        except ValueError:
+            continue
+        if type(addr) is type(start_ip) and int(start_ip) <= int(addr) <= int(end_ip):
+            return True
+    return False
+
+
+def propose_group_for_ip(ip: str, groups: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the first configured group whose ``ip_range`` matches ``ip``."""
+    for grp in groups:
+        if ip_matches_range_spec(ip, str(grp.get("ip_range") or "")):
+            return grp
+    return None
 
 
 def _utcnow_iso() -> str:
@@ -189,7 +266,8 @@ class GuardianDB:
                     name TEXT NOT NULL UNIQUE,
                     notify_action INTEGER NOT NULL DEFAULT 0,
                     sort_order INTEGER NOT NULL DEFAULT 0,
-                    icon TEXT NOT NULL DEFAULT ''
+                    icon TEXT NOT NULL DEFAULT '',
+                    ip_range TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
@@ -199,6 +277,8 @@ class GuardianDB:
             }
             if "icon" not in group_cols:
                 conn.execute("ALTER TABLE groups ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
+            if "ip_range" not in group_cols:
+                conn.execute("ALTER TABLE groups ADD COLUMN ip_range TEXT NOT NULL DEFAULT ''")
 
             for row in conn.execute("SELECT slug, name, icon FROM groups").fetchall():
                 if not str(row["icon"] or "").strip():
@@ -285,7 +365,7 @@ class GuardianDB:
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT key, value, encrypted FROM app_config").fetchall()
             group_rows = conn.execute(
-                "SELECT slug, name, notify_action, sort_order, icon FROM groups ORDER BY sort_order, slug"
+                "SELECT slug, name, notify_action, sort_order, icon, ip_range FROM groups ORDER BY sort_order, slug"
             ).fetchall()
 
         cfg_map: dict[str, str] = {}
@@ -319,6 +399,7 @@ class GuardianDB:
                 "sort_order": r["sort_order"],
                 "icon": str(r["icon"] or "").strip()
                 or default_icon_for_group(r["slug"], r["name"]),
+                "ip_range": str(r["ip_range"] or "").strip(),
             }
             for r in group_rows
         ]
@@ -359,12 +440,13 @@ class GuardianDB:
             "notify_action": bool(r["notify_action"]),
             "sort_order": r["sort_order"],
             "icon": icon,
+            "ip_range": str(r["ip_range"] or "").strip(),
         }
 
     def list_groups(self) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT slug, name, notify_action, sort_order, icon FROM groups ORDER BY sort_order, slug"
+                "SELECT slug, name, notify_action, sort_order, icon, ip_range FROM groups ORDER BY sort_order, slug"
             ).fetchall()
         return [self._group_row_to_dict(r) for r in rows]
 
@@ -372,7 +454,7 @@ class GuardianDB:
         cleaned = slug.strip().lower()
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT slug, name, notify_action, sort_order, icon FROM groups WHERE slug = ?",
+                "SELECT slug, name, notify_action, sort_order, icon, ip_range FROM groups WHERE slug = ?",
                 (cleaned,),
             ).fetchone()
         return self._group_row_to_dict(row) if row is not None else None
@@ -385,6 +467,7 @@ class GuardianDB:
         notify_action: bool = False,
         sort_order: int | None = None,
         icon: str | None = None,
+        ip_range: str = "",
     ) -> dict[str, Any]:
         valid_slug = validate_slug(slug)
         cleaned_name = name.strip()
@@ -393,6 +476,7 @@ class GuardianDB:
         cleaned_icon = (icon or "").strip()[:16] or default_icon_for_group(
             valid_slug, cleaned_name
         )
+        cleaned_range = validate_ip_range_spec(ip_range)
 
         with self._lock, self._connect() as conn:
             if sort_order is None:
@@ -402,10 +486,17 @@ class GuardianDB:
                 sort_order = int(max_order) + 1
             conn.execute(
                 """
-                INSERT INTO groups (slug, name, notify_action, sort_order, icon)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO groups (slug, name, notify_action, sort_order, icon, ip_range)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (valid_slug, cleaned_name, 1 if notify_action else 0, sort_order, cleaned_icon),
+                (
+                    valid_slug,
+                    cleaned_name,
+                    1 if notify_action else 0,
+                    sort_order,
+                    cleaned_icon,
+                    cleaned_range,
+                ),
             )
             conn.commit()
         return {
@@ -414,6 +505,7 @@ class GuardianDB:
             "notify_action": notify_action,
             "sort_order": sort_order,
             "icon": cleaned_icon,
+            "ip_range": cleaned_range,
         }
 
     def update_group(
@@ -424,11 +516,12 @@ class GuardianDB:
         notify_action: bool | None = None,
         sort_order: int | None = None,
         icon: str | None = None,
+        ip_range: str | None = None,
     ) -> dict[str, Any] | None:
         cleaned_slug = slug.strip().lower()
         with self._lock, self._connect() as conn:
             existing = conn.execute(
-                "SELECT slug, name, notify_action, sort_order, icon FROM groups WHERE slug = ?",
+                "SELECT slug, name, notify_action, sort_order, icon, ip_range FROM groups WHERE slug = ?",
                 (cleaned_slug,),
             ).fetchone()
             if existing is None:
@@ -448,13 +541,18 @@ class GuardianDB:
                 new_icon = str(existing["icon"] or "").strip() or default_icon_for_group(
                     cleaned_slug, new_name
                 )
+            new_range = (
+                validate_ip_range_spec(ip_range)
+                if ip_range is not None
+                else str(existing["ip_range"] or "").strip()
+            )
             conn.execute(
                 """
                 UPDATE groups
-                SET name = ?, notify_action = ?, sort_order = ?, icon = ?
+                SET name = ?, notify_action = ?, sort_order = ?, icon = ?, ip_range = ?
                 WHERE slug = ?
                 """,
-                (new_name, new_notify, new_order, new_icon, cleaned_slug),
+                (new_name, new_notify, new_order, new_icon, new_range, cleaned_slug),
             )
             conn.commit()
         return {
@@ -463,6 +561,7 @@ class GuardianDB:
             "notify_action": bool(new_notify),
             "sort_order": new_order,
             "icon": new_icon,
+            "ip_range": new_range,
         }
 
     def delete_group(self, slug: str) -> bool:
@@ -474,7 +573,7 @@ class GuardianDB:
 
     def replace_groups(self, groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Atomically replace the entire managed groups table (used by Setup Wizard)."""
-        normalized: list[tuple[str, str, int, int, str]] = []
+        normalized: list[tuple[str, str, int, int, str, str]] = []
         seen_slugs: set[str] = set()
         seen_names: set[str] = set()
         for idx, grp in enumerate(groups):
@@ -490,14 +589,15 @@ class GuardianDB:
             seen_names.add(name.lower())
             notify_action = 1 if grp.get("notify_action") else 0
             icon = str(grp.get("icon") or "").strip()[:16] or default_icon_for_group(slug, name)
-            normalized.append((slug, name, notify_action, idx, icon))
+            ip_range = validate_ip_range_spec(str(grp.get("ip_range") or ""))
+            normalized.append((slug, name, notify_action, idx, icon, ip_range))
 
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM groups")
             conn.executemany(
                 """
-                INSERT INTO groups (slug, name, notify_action, sort_order, icon)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO groups (slug, name, notify_action, sort_order, icon, ip_range)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 normalized,
             )

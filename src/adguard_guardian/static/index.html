@@ -346,6 +346,18 @@
                 placeholder="Search name, IP, vendor, MAC, or DNS clue…"
                 aria-label="Search devices"
               />
+              <select id="device-sort" aria-label="Sort devices">
+                <option value="last_seen">Sort: Last seen</option>
+                <option value="category">Sort: Category / Type</option>
+                <option value="name">Sort: Name (A–Z)</option>
+                <option value="ip">Sort: IP address</option>
+                <option value="vendor">Sort: Vendor</option>
+              </select>
+              <select id="device-group-by" aria-label="Group devices by">
+                <option value="none">View: Flat list</option>
+                <option value="category">View: Group by category</option>
+                <option value="vendor">View: Group by vendor</option>
+              </select>
               <select
                 id="device-group-filter"
                 aria-label="Filter assigned devices by group"
@@ -539,14 +551,18 @@
             </section>
 
             <section class="panel">
-              <h2>Group Icons</h2>
+              <h2>Group Icons &amp; IP Ranges</h2>
               <p class="panel-hint">
-                Icons shown as compact action buttons in the Devices table (hover for group name).
+                Icons appear as compact action buttons in Devices. Optional IP ranges (e.g.
+                <code>192.168.0.40-49</code> or CIDR) auto-suggest a group for matching IPs.
               </p>
               <form id="settings-icons-form" class="form-stack">
                 <div id="settings-group-icons-list" class="settings-icons-list"></div>
-                <div>
-                  <button type="submit" class="btn btn-primary">Save Group Icons</button>
+                <div class="inline-actions">
+                  <button type="submit" class="btn btn-primary">Save Icons &amp; Ranges</button>
+                  <button id="settings-suggest-ranges-btn" type="button" class="btn">
+                    Suggest LAN Ranges
+                  </button>
                 </div>
               </form>
             </section>
@@ -638,6 +654,16 @@
           <label for="grp-icon">Icon (shown as compact button in Devices table)</label>
           <input id="grp-icon" type="text" maxlength="16" placeholder="📁" />
           <div id="grp-icon-picker" class="icon-picker" role="group" aria-label="Choose icon"></div>
+        </div>
+        <div class="field">
+          <label for="grp-ip-range">IP Range (optional, e.g. 192.168.0.40-49 or CIDR)</label>
+          <input
+            id="grp-ip-range"
+            type="text"
+            maxlength="255"
+            placeholder="192.168.0.40-49"
+            spellcheck="false"
+          />
         </div>
         <label class="checkbox-row">
           <input id="grp-notify" type="checkbox" />

@@ -133,3 +133,36 @@ def test_legacy_groups_migration_and_custom_icons(tmp_path: Path) -> None:
     updated = db.update_group("guests", icon="👥")
     assert updated is not None
     assert updated["icon"] == "👥"
+
+
+def test_ip_range_validation_matching_and_proposal(tmp_path: Path) -> None:
+    import pytest
+    from adguard_guardian.db import (
+        ip_matches_range_spec,
+        propose_group_for_ip,
+        validate_ip_range_spec,
+    )
+
+    assert validate_ip_range_spec("192.168.0.40-49, 192.168.0.185, 10.0.0.0/24") == (
+        "192.168.0.40-49, 192.168.0.185, 10.0.0.0/24"
+    )
+    assert validate_ip_range_spec("") == ""
+
+    with pytest.raises(ValueError):
+        validate_ip_range_spec("192.168.0.50-40")
+    with pytest.raises(ValueError):
+        validate_ip_range_spec("not-an-ip")
+
+    assert ip_matches_range_spec("192.168.0.45", "192.168.0.40-49") is True
+    assert ip_matches_range_spec("192.168.0.50", "192.168.0.40-49") is False
+    assert ip_matches_range_spec("192.168.0.185", "192.168.0.1-19, 192.168.0.185") is True
+
+    db = GuardianDB(tmp_path / "ranges.db")
+    db.create_group("son", "Son's Devices", ip_range="192.168.0.40-49")
+    db.create_group("iot", "IoT Devices", ip_range="192.168.0.70-99")
+    groups = db.list_groups()
+
+    matched = propose_group_for_ip("192.168.0.42", groups)
+    assert matched is not None
+    assert matched["slug"] == "son"
+    assert propose_group_for_ip("192.168.0.200", groups) is None

@@ -25,6 +25,8 @@ const SUGGESTED_GROUPS = [
 const state = {
   filter: "active",
   search: "",
+  sort: "last_seen",
+  groupBy: "none",
   groupFilter: "",
   groups: [],
   configuredGroups: [],
@@ -54,6 +56,8 @@ const devicesTbodyEl = document.getElementById("devices-tbody");
 const groupsGridEl = document.getElementById("groups-grid");
 const suggestedGroupsBarEl = document.getElementById("suggested-groups-bar");
 const deviceSearchInput = document.getElementById("device-search");
+const deviceSortEl = document.getElementById("device-sort");
+const deviceGroupByEl = document.getElementById("device-group-by");
 const deviceGroupFilterEl = document.getElementById("device-group-filter");
 const countActiveEl = document.getElementById("count-active");
 const countFlaggedEl = document.getElementById("count-flagged");
@@ -69,6 +73,7 @@ const grpSlugInput = document.getElementById("grp-slug");
 const grpNameInput = document.getElementById("grp-name");
 const grpIconInput = document.getElementById("grp-icon");
 const grpIconPickerEl = document.getElementById("grp-icon-picker");
+const grpIpRangeInput = document.getElementById("grp-ip-range");
 const grpNotifyInput = document.getElementById("grp-notify");
 const settingsGroupIconsListEl = document.getElementById("settings-group-icons-list");
 
@@ -601,6 +606,62 @@ function updateGroupFilterOptions() {
   deviceGroupFilterEl.hidden = state.filter !== "assigned";
 }
 
+function compareIps(a, b) {
+  const pa = String(a || "").split(".").map((n) => Number.parseInt(n, 10));
+  const pb = String(b || "").split(".").map((n) => Number.parseInt(n, 10));
+  if (pa.length === 4 && pb.length === 4 && pa.every(Number.isFinite) && pb.every(Number.isFinite)) {
+    for (let i = 0; i < 4; i += 1) {
+      if (pa[i] !== pb[i]) return pa[i] - pb[i];
+    }
+    return 0;
+  }
+  return String(a || "").localeCompare(String(b || ""));
+}
+
+function categorySortKey(device) {
+  if (device.assigned_group) return `0:${device.assigned_group.toLowerCase()}`;
+  if (device.proposed_group) return `1:${device.proposed_group.toLowerCase()}`;
+  return "2:zzz";
+}
+
+function categoryLabel(device) {
+  if (device.assigned_group) {
+    const grp = state.configuredGroups.find((g) => g.name === device.assigned_group);
+    return `${grp ? groupIconFor(grp) : "📁"} ${device.assigned_group}`;
+  }
+  if (device.proposed_group) {
+    return `${device.proposed_group_icon || "📁"} Suggested: ${device.proposed_group}`;
+  }
+  return "📁 Uncategorized";
+}
+
+function vendorGroupLabel(device) {
+  if (device.is_randomized_mac) return "Private / Randomized MAC";
+  if (device.vendor) return device.vendor;
+  return "Unknown vendor";
+}
+
+function sortDevicesList(list) {
+  const mode = state.sort || "last_seen";
+  return [...list].sort((a, b) => {
+    if (mode === "ip") return compareIps(a.ip, b.ip);
+    if (mode === "name") {
+      const na = (a.display_name || a.upnp_name || a.hostname || a.ip || "").toLowerCase();
+      const nb = (b.display_name || b.upnp_name || b.hostname || b.ip || "").toLowerCase();
+      return na.localeCompare(nb) || compareIps(a.ip, b.ip);
+    }
+    if (mode === "vendor") {
+      const va = vendorGroupLabel(a).toLowerCase();
+      const vb = vendorGroupLabel(b).toLowerCase();
+      return va.localeCompare(vb) || compareIps(a.ip, b.ip);
+    }
+    if (mode === "category") {
+      return categorySortKey(a).localeCompare(categorySortKey(b)) || compareIps(a.ip, b.ip);
+    }
+    return String(b.last_seen || "").localeCompare(String(a.last_seen || "")) || compareIps(a.ip, b.ip);
+  });
+}
+
 function renderDevices() {
   const activeCount = state.devices.filter(
     (d) => d.status === "pending" || d.status === "flagged",
@@ -634,6 +695,7 @@ function renderDevices() {
       d.vendor,
       d.mac,
       d.assigned_group,
+      d.proposed_group,
       ...(Array.isArray(d.sample_domains) ? d.sample_domains : []),
     ]
       .filter(Boolean)
@@ -642,8 +704,10 @@ function renderDevices() {
     return haystack.includes(query);
   });
 
+  const sorted = sortDevicesList(filtered);
+
   devicesTbodyEl.textContent = "";
-  if (filtered.length === 0) {
+  if (sorted.length === 0) {
     const tr = document.createElement("tr");
     const msg = query ? "No devices match your search." : "No devices in this view.";
     const td = makeEl("td", "empty-cell", msg);
@@ -653,7 +717,37 @@ function renderDevices() {
     return;
   }
 
-  for (const device of filtered) {
+  let sections;
+  if (state.groupBy === "category") {
+    const map = new Map();
+    for (const dev of sorted) {
+      const key = categoryLabel(dev);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(dev);
+    }
+    sections = [...map.entries()];
+  } else if (state.groupBy === "vendor") {
+    const map = new Map();
+    for (const dev of sorted) {
+      const key = vendorGroupLabel(dev);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(dev);
+    }
+    sections = [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  } else {
+    sections = [[null, sorted]];
+  }
+
+  for (const [sectionTitle, items] of sections) {
+    if (sectionTitle) {
+      const hdrTr = makeEl("tr", "group-section-row");
+      const hdrTd = document.createElement("td");
+      hdrTd.colSpan = 5;
+      hdrTd.textContent = `${sectionTitle} (${items.length})`;
+      hdrTr.append(hdrTd);
+      devicesTbodyEl.append(hdrTr);
+    }
+    for (const device of items) {
     const tr = document.createElement("tr");
 
     const th = document.createElement("th");
@@ -680,8 +774,21 @@ function renderDevices() {
       th.append(makeEl("span", "device-meta", metaParts.join(" · ")));
     }
 
-    if (device.vendor || device.mac || device.is_randomized_mac) {
+    if (device.vendor || device.mac || device.is_randomized_mac || (device.proposed_group && device.assigned_group !== device.proposed_group)) {
       const hintsRow = makeEl("div", "device-hints");
+      if (device.proposed_group && device.assigned_group !== device.proposed_group) {
+        const sugBtn = makeEl(
+          "button",
+          "btn btn-sm btn-suggested",
+          `Suggested: ${device.proposed_group_icon || "📁"} ${device.proposed_group}`,
+        );
+        sugBtn.type = "button";
+        sugBtn.title = `IP matches ${device.proposed_group} range — click to assign`;
+        sugBtn.addEventListener("click", () =>
+          classifyDevice(device.ip, "assign", device.proposed_group_slug || device.proposed_group),
+        );
+        hintsRow.append(sugBtn);
+      }
       if (device.is_randomized_mac) {
         hintsRow.append(makeEl("span", "badge badge-warn", "Private MAC"));
       }
@@ -719,9 +826,10 @@ function renderDevices() {
     const actionRow = makeEl("div", "action-row");
     for (const grp of state.configuredGroups) {
       const icon = groupIconFor(grp);
-      const btn = makeEl("button", "btn btn-icon", icon);
+      const isSuggested = device.proposed_group_slug && device.proposed_group_slug === grp.slug;
+      const btn = makeEl("button", isSuggested ? "btn btn-icon btn-icon-suggested" : "btn btn-icon", icon);
       btn.type = "button";
-      btn.title = `Assign to ${grp.name}`;
+      btn.title = isSuggested ? `Assign to ${grp.name} (matches IP range)` : `Assign to ${grp.name}`;
       btn.setAttribute("aria-label", `Assign ${device.ip} to ${grp.name}`);
       btn.addEventListener("click", () => classifyDevice(device.ip, "assign", grp.slug));
       actionRow.append(btn);
@@ -752,6 +860,7 @@ function renderDevices() {
     actionsTd.append(actionRow);
     tr.append(actionsTd);
     devicesTbodyEl.append(tr);
+    }
   }
 }
 
@@ -904,6 +1013,9 @@ function renderGroups() {
       titleWrap.append(makeEl("span", "group-slug", group.slug));
     } else {
       titleWrap.append(makeEl("span", "group-slug", "unmanaged AdGuard client"));
+    }
+    if (group.ip_range) {
+      titleWrap.append(makeEl("span", "group-range-meta", `Range: ${group.ip_range}`));
     }
     header.append(titleWrap);
     if (group.notify_action) {
@@ -1066,6 +1178,7 @@ function openGroupModal(group = null, isNew = false) {
   const currentIcon = groupIconFor(group || {});
   grpIconInput.value = currentIcon;
   renderGroupIconPicker(currentIcon);
+  grpIpRangeInput.value = group?.ip_range || "";
   grpNotifyInput.checked = Boolean(group?.notify_action);
   groupDialog.showModal();
 }
@@ -1088,6 +1201,7 @@ groupDialog.addEventListener("close", async () => {
           name: grpNameInput.value.trim(),
           notify_action: grpNotifyInput.checked,
           icon: grpIconInput.value.trim(),
+          ip_range: grpIpRangeInput.value.trim(),
         }),
       });
       showToast("Group updated");
@@ -1099,6 +1213,7 @@ groupDialog.addEventListener("close", async () => {
           name: grpNameInput.value.trim(),
           notify_action: grpNotifyInput.checked,
           icon: grpIconInput.value.trim(),
+          ip_range: grpIpRangeInput.value.trim(),
         }),
       });
       showToast("Group added");
@@ -1188,6 +1303,16 @@ deviceSearchInput.addEventListener("input", () => {
   renderDevices();
 });
 
+deviceSortEl.addEventListener("change", () => {
+  state.sort = deviceSortEl.value;
+  renderDevices();
+});
+
+deviceGroupByEl.addEventListener("change", () => {
+  state.groupBy = deviceGroupByEl.value;
+  renderDevices();
+});
+
 deviceGroupFilterEl.addEventListener("change", () => {
   state.groupFilter = deviceGroupFilterEl.value;
   renderDevices();
@@ -1202,6 +1327,16 @@ for (const btn of document.querySelectorAll("[data-filter]")) {
     renderDevices();
     renderSettingsGroupIcons();
   });
+}
+
+function detectLanPrefix() {
+  for (const d of state.devices) {
+    const m = String(d.ip || "").match(/^(\d+\.\d+\.\d+)\.\d+$/);
+    if (m && !m[1].startsWith("127.") && !m[1].startsWith("172.")) {
+      return `${m[1]}.`;
+    }
+  }
+  return "192.168.0.";
 }
 
 function renderSettingsGroupIcons() {
@@ -1244,24 +1379,66 @@ function renderSettingsGroupIcons() {
       if (select.value) input.value = select.value;
     });
 
-    row.append(label, input, select);
+    const rangeInput = document.createElement("input");
+    rangeInput.type = "text";
+    rangeInput.maxLength = 255;
+    rangeInput.value = grp.ip_range || "";
+    rangeInput.placeholder = "e.g. 192.168.0.40-49";
+    rangeInput.dataset.rangeSlug = grp.slug;
+    rangeInput.className = "settings-range-input";
+    rangeInput.setAttribute("aria-label", `IP range for ${grp.name}`);
+
+    row.append(label, input, select, rangeInput);
     settingsGroupIconsListEl.append(row);
   }
 }
 
+document.getElementById("settings-suggest-ranges-btn").addEventListener("click", () => {
+  const prefix = detectLanPrefix();
+  const suggested = {
+    "self-hosted": `${prefix}1-19, ${prefix}178, ${prefix}185`,
+    trusted: `${prefix}20-39`,
+    son: `${prefix}40-49`,
+    daughter: `${prefix}50-59`,
+    tvs: `${prefix}60-69`,
+    iot: `${prefix}70-99`,
+    guests: `${prefix}100-250`,
+  };
+  let filled = 0;
+  for (const inp of settingsGroupIconsListEl.querySelectorAll("input[data-range-slug]")) {
+    const slug = inp.dataset.rangeSlug;
+    if (suggested[slug] && !inp.value.trim()) {
+      inp.value = suggested[slug];
+      filled += 1;
+    }
+  }
+  showToast(
+    filled > 0
+      ? `Suggested ${filled} range(s) — click Save Icons & Ranges to apply`
+      : "All matching groups already have ranges set",
+  );
+});
+
 document.getElementById("settings-icons-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
-    const inputs = settingsGroupIconsListEl.querySelectorAll("input[data-group-slug]");
+    const iconInputs = settingsGroupIconsListEl.querySelectorAll("input[data-group-slug]");
+    const rangeBySlug = new Map();
+    for (const r of settingsGroupIconsListEl.querySelectorAll("input[data-range-slug]")) {
+      rangeBySlug.set(r.dataset.rangeSlug, r.value.trim());
+    }
     await Promise.all(
-      [...inputs].map((inp) =>
+      [...iconInputs].map((inp) =>
         apiFetch(`/api/v1/groups/${encodeURIComponent(inp.dataset.groupSlug)}`, {
           method: "PUT",
-          body: JSON.stringify({ icon: inp.value.trim() }),
+          body: JSON.stringify({
+            icon: inp.value.trim(),
+            ip_range: rangeBySlug.get(inp.dataset.groupSlug) ?? "",
+          }),
         }),
       ),
     );
-    showToast("Group icons saved");
+    showToast("Group icons & IP ranges saved");
     await loadDashboard();
   } catch (err) {
     showAlert(alertBannerEl, err.message);
