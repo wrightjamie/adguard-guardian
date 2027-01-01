@@ -38,6 +38,19 @@ async def test_health_and_ui_routes(tmp_path: Path) -> None:
         assert index.status_code == 200
         assert "text/html" in index.headers["content-type"]
         assert "AdGuard Guardian" in index.text
+        assert "/static/favicon.svg" in index.text
+        assert "/static/icon-192.png" in index.text
+
+        for icon_path in (
+            "/favicon.ico",
+            "/apple-touch-icon.png",
+            "/static/favicon.svg",
+            "/static/favicon-32x32.png",
+            "/static/icon-192.png",
+            "/static/site.webmanifest",
+        ):
+            res = await client.get(icon_path)
+            assert res.status_code == 200, f"Expected 200 for {icon_path}"
 
 
 async def test_auth_rejects_missing_and_invalid_token(tmp_path: Path) -> None:

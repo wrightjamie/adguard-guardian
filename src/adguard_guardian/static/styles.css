@@ -129,6 +129,14 @@ body {
   flex-shrink: 0;
 }
 
+.brand-logo {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.2);
+}
+
 .topbar h1 {
   margin: 0;
   font-size: 1.15rem;

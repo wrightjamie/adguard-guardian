@@ -896,4 +896,12 @@ def create_app(
         async def serve_index() -> FileResponse:
             return FileResponse(STATIC_DIR / "index.html")
 
+        @app.get("/favicon.ico", include_in_schema=False)
+        async def serve_favicon() -> FileResponse:
+            return FileResponse(STATIC_DIR / "favicon.ico", media_type="image/x-icon")
+
+        @app.get("/apple-touch-icon.png", include_in_schema=False)
+        async def serve_apple_touch_icon() -> FileResponse:
+            return FileResponse(STATIC_DIR / "apple-touch-icon.png", media_type="image/png")
+
     return app
