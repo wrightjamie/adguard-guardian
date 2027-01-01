@@ -513,7 +513,9 @@
                   <input id="set-poll-interval" type="number" min="5" required />
                 </div>
                 <div class="field">
-                  <label for="set-ignore-ips">Ignored IPs (comma-separated)</label>
+                  <label for="set-ignore-ips">
+                    Ignored IPs / CIDRs (comma-separated, e.g. 127.0.0.1, 172.16.0.0/12)
+                  </label>
                   <input id="set-ignore-ips" type="text" spellcheck="false" />
                 </div>
                 <label class="checkbox-row">
@@ -532,6 +534,19 @@
                 </label>
                 <div>
                   <button type="submit" class="btn btn-primary">Save Poller Settings</button>
+                </div>
+              </form>
+            </section>
+
+            <section class="panel">
+              <h2>Group Icons</h2>
+              <p class="panel-hint">
+                Icons shown as compact action buttons in the Devices table (hover for group name).
+              </p>
+              <form id="settings-icons-form" class="form-stack">
+                <div id="settings-group-icons-list" class="settings-icons-list"></div>
+                <div>
+                  <button type="submit" class="btn btn-primary">Save Group Icons</button>
                 </div>
               </form>
             </section>
@@ -618,6 +633,11 @@
         <div class="field">
           <label for="grp-name">AdGuard Persistent Client Name</label>
           <input id="grp-name" type="text" placeholder="Guest Devices" required />
+        </div>
+        <div class="field">
+          <label for="grp-icon">Icon (shown as compact button in Devices table)</label>
+          <input id="grp-icon" type="text" maxlength="16" placeholder="📁" />
+          <div id="grp-icon-picker" class="icon-picker" role="group" aria-label="Choose icon"></div>
         </div>
         <label class="checkbox-row">
           <input id="grp-notify" type="checkbox" />

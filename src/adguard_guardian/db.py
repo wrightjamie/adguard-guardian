@@ -17,6 +17,39 @@ from adguard_guardian.security import SecretBox
 VALID_STATUSES = ("pending", "flagged", "assigned", "ignored")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
+DEFAULT_GROUP_ICONS: dict[str, str] = {
+    "son": "👦",
+    "daughter": "👧",
+    "trusted": "🛡️",
+    "tvs": "📺",
+    "iot": "💡",
+    "self-hosted": "🖥️",
+    "guests": "👥",
+}
+
+
+def default_icon_for_group(slug: str, name: str = "") -> str:
+    """Return a sensible default emoji icon for a group slug or display name."""
+    cleaned_slug = (slug or "").strip().lower()
+    if cleaned_slug in DEFAULT_GROUP_ICONS:
+        return DEFAULT_GROUP_ICONS[cleaned_slug]
+    lower_name = (name or "").strip().lower()
+    if any(k in lower_name for k in ("son", "boy")):
+        return "👦"
+    if any(k in lower_name for k in ("daughter", "girl")):
+        return "👧"
+    if any(k in lower_name for k in ("trust", "parent")):
+        return "🛡️"
+    if any(k in lower_name for k in ("tv", "media")):
+        return "📺"
+    if any(k in lower_name for k in ("iot", "smart")):
+        return "💡"
+    if any(k in lower_name for k in ("self", "server", "nas", "homelab")):
+        return "🖥️"
+    if any(k in lower_name for k in ("guest", "visitor")):
+        return "👥"
+    return "📁"
+
 
 def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -155,10 +188,24 @@ class GuardianDB:
                     slug TEXT PRIMARY KEY,
                     name TEXT NOT NULL UNIQUE,
                     notify_action INTEGER NOT NULL DEFAULT 0,
-                    sort_order INTEGER NOT NULL DEFAULT 0
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    icon TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
+            group_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(groups)").fetchall()
+            }
+            if "icon" not in group_cols:
+                conn.execute("ALTER TABLE groups ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
+
+            for row in conn.execute("SELECT slug, name, icon FROM groups").fetchall():
+                if not str(row["icon"] or "").strip():
+                    conn.execute(
+                        "UPDATE groups SET icon = ? WHERE slug = ?",
+                        (default_icon_for_group(row["slug"], row["name"]), row["slug"]),
+                    )
             conn.commit()
 
     # ------------------------------------------------------------------
@@ -220,10 +267,16 @@ class GuardianDB:
             for idx, (slug, name) in enumerate(env_settings.groups.items()):
                 conn.execute(
                     """
-                    INSERT OR IGNORE INTO groups (slug, name, notify_action, sort_order)
-                    VALUES (?, ?, ?, ?)
+                    INSERT OR IGNORE INTO groups (slug, name, notify_action, sort_order, icon)
+                    VALUES (?, ?, ?, ?, ?)
                     """,
-                    (slug, name, 1 if slug in notify_set else 0, idx),
+                    (
+                        slug,
+                        name,
+                        1 if slug in notify_set else 0,
+                        idx,
+                        default_icon_for_group(slug, name),
+                    ),
                 )
             conn.commit()
 
@@ -232,7 +285,7 @@ class GuardianDB:
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT key, value, encrypted FROM app_config").fetchall()
             group_rows = conn.execute(
-                "SELECT slug, name, notify_action, sort_order FROM groups ORDER BY sort_order, slug"
+                "SELECT slug, name, notify_action, sort_order, icon FROM groups ORDER BY sort_order, slug"
             ).fetchall()
 
         cfg_map: dict[str, str] = {}
@@ -264,6 +317,8 @@ class GuardianDB:
                 "name": r["name"],
                 "notify_action": bool(r["notify_action"]),
                 "sort_order": r["sort_order"],
+                "icon": str(r["icon"] or "").strip()
+                or default_icon_for_group(r["slug"], r["name"]),
             }
             for r in group_rows
         ]
@@ -295,36 +350,32 @@ class GuardianDB:
     # ------------------------------------------------------------------
     # Group CRUD
     # ------------------------------------------------------------------
+    @staticmethod
+    def _group_row_to_dict(r: sqlite3.Row) -> dict[str, Any]:
+        icon = str(r["icon"] or "").strip() or default_icon_for_group(r["slug"], r["name"])
+        return {
+            "slug": r["slug"],
+            "name": r["name"],
+            "notify_action": bool(r["notify_action"]),
+            "sort_order": r["sort_order"],
+            "icon": icon,
+        }
+
     def list_groups(self) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT slug, name, notify_action, sort_order FROM groups ORDER BY sort_order, slug"
+                "SELECT slug, name, notify_action, sort_order, icon FROM groups ORDER BY sort_order, slug"
             ).fetchall()
-        return [
-            {
-                "slug": r["slug"],
-                "name": r["name"],
-                "notify_action": bool(r["notify_action"]),
-                "sort_order": r["sort_order"],
-            }
-            for r in rows
-        ]
+        return [self._group_row_to_dict(r) for r in rows]
 
     def get_group(self, slug: str) -> dict[str, Any] | None:
         cleaned = slug.strip().lower()
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT slug, name, notify_action, sort_order FROM groups WHERE slug = ?",
+                "SELECT slug, name, notify_action, sort_order, icon FROM groups WHERE slug = ?",
                 (cleaned,),
             ).fetchone()
-        if row is None:
-            return None
-        return {
-            "slug": row["slug"],
-            "name": row["name"],
-            "notify_action": bool(row["notify_action"]),
-            "sort_order": row["sort_order"],
-        }
+        return self._group_row_to_dict(row) if row is not None else None
 
     def create_group(
         self,
@@ -333,11 +384,15 @@ class GuardianDB:
         *,
         notify_action: bool = False,
         sort_order: int | None = None,
+        icon: str | None = None,
     ) -> dict[str, Any]:
         valid_slug = validate_slug(slug)
         cleaned_name = name.strip()
         if not cleaned_name:
             raise ValueError("Group name cannot be empty.")
+        cleaned_icon = (icon or "").strip()[:16] or default_icon_for_group(
+            valid_slug, cleaned_name
+        )
 
         with self._lock, self._connect() as conn:
             if sort_order is None:
@@ -347,10 +402,10 @@ class GuardianDB:
                 sort_order = int(max_order) + 1
             conn.execute(
                 """
-                INSERT INTO groups (slug, name, notify_action, sort_order)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO groups (slug, name, notify_action, sort_order, icon)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (valid_slug, cleaned_name, 1 if notify_action else 0, sort_order),
+                (valid_slug, cleaned_name, 1 if notify_action else 0, sort_order, cleaned_icon),
             )
             conn.commit()
         return {
@@ -358,6 +413,7 @@ class GuardianDB:
             "name": cleaned_name,
             "notify_action": notify_action,
             "sort_order": sort_order,
+            "icon": cleaned_icon,
         }
 
     def update_group(
@@ -367,11 +423,12 @@ class GuardianDB:
         name: str | None = None,
         notify_action: bool | None = None,
         sort_order: int | None = None,
+        icon: str | None = None,
     ) -> dict[str, Any] | None:
         cleaned_slug = slug.strip().lower()
         with self._lock, self._connect() as conn:
             existing = conn.execute(
-                "SELECT slug, name, notify_action, sort_order FROM groups WHERE slug = ?",
+                "SELECT slug, name, notify_action, sort_order, icon FROM groups WHERE slug = ?",
                 (cleaned_slug,),
             ).fetchone()
             if existing is None:
@@ -385,13 +442,19 @@ class GuardianDB:
                 else existing["notify_action"]
             )
             new_order = sort_order if sort_order is not None else existing["sort_order"]
+            if icon is not None:
+                new_icon = icon.strip()[:16] or default_icon_for_group(cleaned_slug, new_name)
+            else:
+                new_icon = str(existing["icon"] or "").strip() or default_icon_for_group(
+                    cleaned_slug, new_name
+                )
             conn.execute(
                 """
                 UPDATE groups
-                SET name = ?, notify_action = ?, sort_order = ?
+                SET name = ?, notify_action = ?, sort_order = ?, icon = ?
                 WHERE slug = ?
                 """,
-                (new_name, new_notify, new_order, cleaned_slug),
+                (new_name, new_notify, new_order, new_icon, cleaned_slug),
             )
             conn.commit()
         return {
@@ -399,6 +462,7 @@ class GuardianDB:
             "name": new_name,
             "notify_action": bool(new_notify),
             "sort_order": new_order,
+            "icon": new_icon,
         }
 
     def delete_group(self, slug: str) -> bool:
@@ -410,7 +474,7 @@ class GuardianDB:
 
     def replace_groups(self, groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Atomically replace the entire managed groups table (used by Setup Wizard)."""
-        normalized: list[tuple[str, str, int, int]] = []
+        normalized: list[tuple[str, str, int, int, str]] = []
         seen_slugs: set[str] = set()
         seen_names: set[str] = set()
         for idx, grp in enumerate(groups):
@@ -425,14 +489,15 @@ class GuardianDB:
             seen_slugs.add(slug)
             seen_names.add(name.lower())
             notify_action = 1 if grp.get("notify_action") else 0
-            normalized.append((slug, name, notify_action, idx))
+            icon = str(grp.get("icon") or "").strip()[:16] or default_icon_for_group(slug, name)
+            normalized.append((slug, name, notify_action, idx, icon))
 
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM groups")
             conn.executemany(
                 """
-                INSERT INTO groups (slug, name, notify_action, sort_order)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO groups (slug, name, notify_action, sort_order, icon)
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 normalized,
             )

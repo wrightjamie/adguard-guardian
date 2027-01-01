@@ -30,6 +30,24 @@ def _is_valid_ip(value: str) -> bool:
         return False
 
 
+def _is_ip_ignored(ip: str, ignore_entries: set[str]) -> bool:
+    if ip in ignore_entries:
+        return True
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return False
+    for entry in ignore_entries:
+        if "/" not in entry:
+            continue
+        try:
+            if addr in ipaddress.ip_network(entry, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 @dataclass
 class PollResult:
     """Summary of a single discovery poll."""
@@ -148,7 +166,7 @@ class DevicePoller:
 
             for auto in auto_clients:
                 ip = str(auto.get("ip") or "").strip()
-                if not ip or ip in ignore_ips or not _is_valid_ip(ip):
+                if not ip or not _is_valid_ip(ip) or _is_ip_ignored(ip, ignore_ips):
                     continue
                 candidates[ip] = {
                     "hostname": str(auto.get("name") or "").strip() or None,
@@ -158,7 +176,7 @@ class DevicePoller:
             querylog_entries = await self.adguard.get_recent_querylog_entries(limit=100)
             for entry in querylog_entries:
                 ip = str(entry.get("client") or "").strip()
-                if not ip or ip in ignore_ips or not _is_valid_ip(ip):
+                if not ip or not _is_valid_ip(ip) or _is_ip_ignored(ip, ignore_ips):
                     continue
                 if ip not in candidates:
                     candidates[ip] = {"hostname": None, "source": "querylog"}

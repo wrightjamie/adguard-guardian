@@ -80,6 +80,11 @@ async def test_resolve_vendor_builtin_online_cache_and_randomized(tmp_path: Path
         assert vmm_vendor == "Synology VMM"
         assert vmm_rand is False
 
+        # Docker bridge container MAC (02:42:*)
+        docker_vendor, docker_rand = await svc.resolve_vendor("02:42:AC:12:00:02", db)
+        assert docker_vendor == "Docker Container"
+        assert docker_rand is False
+
         # Randomized MAC never calls external API
         rand_vendor, rand_flag = await svc.resolve_vendor("1A:A4:06:FC:A2:E6", db)
         assert rand_vendor == "Private / Randomized MAC"

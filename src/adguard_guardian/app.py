@@ -24,7 +24,7 @@ from adguard_guardian.adguard import (
     LastIdentifierError,
 )
 from adguard_guardian.config import Settings
-from adguard_guardian.db import VALID_STATUSES, GuardianDB
+from adguard_guardian.db import VALID_STATUSES, GuardianDB, default_icon_for_group
 from adguard_guardian.discovery import LanDiscoveryService
 from adguard_guardian.ha import HomeAssistantNotifier
 from adguard_guardian.poller import DevicePoller
@@ -98,12 +98,14 @@ class GroupInput(BaseModel):
     slug: str
     name: str
     notify_action: bool = False
+    icon: str = Field(default="", max_length=16)
 
 
 class GroupUpdateInput(BaseModel):
     name: str | None = None
     notify_action: bool | None = None
     sort_order: int | None = None
+    icon: str | None = Field(default=None, max_length=16)
 
 
 class TestAdGuardRequest(BaseModel):
@@ -727,6 +729,7 @@ def create_app(
                     "name": name,
                     "notify_action": bool(grp.get("notify_action")),
                     "sort_order": grp.get("sort_order", 0),
+                    "icon": grp.get("icon") or default_icon_for_group(grp["slug"], name),
                     "configured": True,
                     "exists": client is not None,
                     "ids": list(client.get("ids") or []) if client else [],
@@ -747,6 +750,7 @@ def create_app(
                     "name": name,
                     "notify_action": False,
                     "sort_order": 999,
+                    "icon": default_icon_for_group("", name),
                     "configured": False,
                     "exists": True,
                     "ids": list(client.get("ids") or []),
@@ -811,6 +815,7 @@ def create_app(
                 payload.slug,
                 payload.name,
                 notify_action=payload.notify_action,
+                icon=payload.icon,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -829,6 +834,7 @@ def create_app(
                 name=payload.name,
                 notify_action=payload.notify_action,
                 sort_order=payload.sort_order,
+                icon=payload.icon,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

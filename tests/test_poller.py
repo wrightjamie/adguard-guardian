@@ -103,3 +103,37 @@ async def test_poller_notifies_once_skips_ignored_and_reconciles(tmp_path: Path)
     assert dev is not None
     assert dev["status"] == "assigned"
     assert dev["assigned_group"] == "Son's Devices"
+
+
+@respx.mock
+async def test_poller_ignores_cidr_ranges(tmp_path: Path) -> None:
+    settings = Settings(
+        ADGUARD_URL=AG_BASE,
+        IGNORE_IPS="127.0.0.1,172.16.0.0/12",
+        DATA_DIR=tmp_path,
+    )
+    db = GuardianDB(settings.db_path)
+    adguard = AdGuardClient(AG_BASE)
+    notifier = HomeAssistantNotifier(settings)
+    poller = DevicePoller(settings, adguard, db, notifier)
+
+    respx.get(f"{AG_BASE}/control/clients").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "clients": [],
+                "auto_clients": [
+                    {"ip": "172.18.0.2", "name": "docker-bridge", "source": "arp"},
+                    {"ip": "192.168.0.77", "name": "phone", "source": "arp"},
+                ],
+            },
+        )
+    )
+    respx.get(f"{AG_BASE}/control/querylog").mock(
+        return_value=httpx.Response(200, json={"data": []})
+    )
+
+    res = await poller.poll_once()
+    assert res.candidates_seen == 1
+    assert db.get_device("172.18.0.2") is None
+    assert db.get_device("192.168.0.77") is not None

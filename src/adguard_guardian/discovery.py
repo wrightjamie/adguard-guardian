@@ -299,6 +299,8 @@ class LanDiscoveryService:
         prefix = mac_prefix(normalized)
         if prefix == "021132":
             return "Synology VMM", False
+        if prefix.startswith("0242"):
+            return "Docker Container", False
 
         if is_randomized_mac(normalized):
             return "Private / Randomized MAC", True

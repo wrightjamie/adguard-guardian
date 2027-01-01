@@ -98,3 +98,38 @@ def test_legacy_db_migration_and_device_naming(tmp_path: Path) -> None:
     assert group_dev["status"] == "assigned"
     assert group_dev["assigned_group"] == "Self-Hosted"
     assert group_dev["display_name"] == "NAS"
+
+
+def test_legacy_groups_migration_and_custom_icons(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy_groups.db"
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE groups (
+                slug TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                notify_action INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO groups (slug, name, notify_action, sort_order) VALUES ('son', 'Son''s Devices', 1, 0)"
+        )
+        conn.execute(
+            "INSERT INTO groups (slug, name, notify_action, sort_order) VALUES ('iot', 'IoT Devices', 0, 1)"
+        )
+        conn.commit()
+
+    db = GuardianDB(db_path)
+    groups = {g["slug"]: g for g in db.list_groups()}
+    assert groups["son"]["icon"] == "👦"
+    assert groups["iot"]["icon"] == "💡"
+
+    created = db.create_group("guests", "Guest Devices", icon="🧳")
+    assert created["icon"] == "🧳"
+    updated = db.update_group("guests", icon="👥")
+    assert updated is not None
+    assert updated["icon"] == "👥"

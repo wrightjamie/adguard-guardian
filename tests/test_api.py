@@ -291,3 +291,21 @@ async def test_device_naming_endpoints_and_group_details(tmp_path: Path) -> None
         assert r3.status_code == 200
         assert r3.json()["device"]["display_name"] is None
 
+
+@respx.mock
+async def test_group_icons_in_groups_endpoint(tmp_path: Path) -> None:
+    respx.get(f"{AG_BASE}/control/clients").mock(
+        return_value=httpx.Response(200, json={"clients": [], "auto_clients": []})
+    )
+    app = create_app(_make_settings(tmp_path), start_poller=False)
+    app.state.db.update_group("son", icon="🎮")
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/v1/groups", headers=AUTH)
+        assert resp.status_code == 200
+        by_slug = {g["slug"]: g for g in resp.json()["groups"] if g["slug"]}
+        assert by_slug["son"]["icon"] == "🎮"
+        assert by_slug["daughter"]["icon"] == "👧"
+        assert by_slug["iot"]["icon"] == "💡"
+

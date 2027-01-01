@@ -1,8 +1,25 @@
+const ICON_PRESETS = [
+  "👦", "👧", "🧒", "👤", "👥",
+  "🛡️", "🏠", "📺", "💡", "🖥️",
+  "📡", "🎮", "📱", "💻", "🖨️",
+  "📷", "🚗", "🧳", "🔒", "⭐",
+];
+
+const DEFAULT_ICONS_BY_SLUG = {
+  son: "👦",
+  daughter: "👧",
+  trusted: "🛡️",
+  tvs: "📺",
+  iot: "💡",
+  "self-hosted": "🖥️",
+  guests: "👥",
+};
+
 const SUGGESTED_GROUPS = [
-  { slug: "iot", name: "IoT Devices", notify_action: false },
-  { slug: "self-hosted", name: "Self-Hosted", notify_action: false },
-  { slug: "tvs", name: "Smart TVs", notify_action: false },
-  { slug: "guests", name: "Guest Devices", notify_action: false },
+  { slug: "iot", name: "IoT Devices", notify_action: false, icon: "💡" },
+  { slug: "self-hosted", name: "Self-Hosted", notify_action: false, icon: "🖥️" },
+  { slug: "tvs", name: "Smart TVs", notify_action: false, icon: "📺" },
+  { slug: "guests", name: "Guest Devices", notify_action: false, icon: "👥" },
 ];
 
 const state = {
@@ -50,7 +67,10 @@ const groupDialog = document.getElementById("group-dialog");
 const groupDialogTitle = document.getElementById("group-dialog-title");
 const grpSlugInput = document.getElementById("grp-slug");
 const grpNameInput = document.getElementById("grp-name");
+const grpIconInput = document.getElementById("grp-icon");
+const grpIconPickerEl = document.getElementById("grp-icon-picker");
 const grpNotifyInput = document.getElementById("grp-notify");
+const settingsGroupIconsListEl = document.getElementById("settings-group-icons-list");
 
 const confirmDialog = document.getElementById("confirm-dialog");
 const confirmTitleEl = document.getElementById("confirm-dialog-title");
@@ -317,6 +337,17 @@ function renderWizardGroups() {
       state.wizardGroups[idx].name = nameInput.value;
     });
 
+    const iconInput = document.createElement("input");
+    iconInput.type = "text";
+    iconInput.maxLength = 16;
+    iconInput.className = "wizard-icon-input";
+    iconInput.value = grp.icon || DEFAULT_ICONS_BY_SLUG[String(grp.slug || "").toLowerCase()] || "📁";
+    iconInput.placeholder = "📁";
+    iconInput.setAttribute("aria-label", `Group ${idx + 1} icon`);
+    iconInput.addEventListener("input", () => {
+      state.wizardGroups[idx].icon = iconInput.value;
+    });
+
     const notifyLabel = makeEl("label", "checkbox-row");
     const notifyCb = document.createElement("input");
     notifyCb.type = "checkbox";
@@ -333,7 +364,7 @@ function renderWizardGroups() {
       renderWizardGroups();
     });
 
-    row.append(slugInput, nameInput, notifyLabel, removeBtn);
+    row.append(slugInput, nameInput, iconInput, notifyLabel, removeBtn);
     container.append(row);
   });
 }
@@ -350,6 +381,7 @@ async function initSetupWizard() {
       slug: g.slug,
       name: g.name,
       notify_action: Boolean(g.notify_action),
+      icon: g.icon || DEFAULT_ICONS_BY_SLUG[String(g.slug || "").toLowerCase()] || "📁",
     }));
     renderWizardGroups();
   } catch (err) {
@@ -470,6 +502,7 @@ document.getElementById("setup-step-4").addEventListener("submit", async (e) => 
         slug: g.slug.trim().toLowerCase(),
         name: g.name.trim(),
         notify_action: Boolean(g.notify_action),
+        icon: (g.icon || "").trim(),
       }));
     const res = await apiFetch("/api/v1/setup/complete", {
       method: "POST",
@@ -537,21 +570,11 @@ logoutBtn.addEventListener("click", async () => {
 // ======================================================================
 // Devices & Groups Dashboard
 // ======================================================================
-function shortGroupLabel(group) {
-  const slug = String(group.slug || "").toLowerCase();
-  const known = {
-    son: "Son",
-    daughter: "Daughter",
-    trusted: "Trusted",
-    tvs: "Smart TVs",
-    iot: "IoT",
-    "self-hosted": "Self-Hosted",
-    guests: "Guests",
-  };
-  if (known[slug]) return known[slug];
-  const name = String(group.name || slug || "").trim();
-  const trimmed = name.replace(/\s+Devices$/i, "").replace(/'s$/i, "");
-  return trimmed || name;
+function groupIconFor(group) {
+  if (group && group.icon) return group.icon;
+  const slug = String(group?.slug || "").toLowerCase();
+  if (DEFAULT_ICONS_BY_SLUG[slug]) return DEFAULT_ICONS_BY_SLUG[slug];
+  return "📁";
 }
 
 function updateGroupFilterOptions() {
@@ -689,14 +712,17 @@ function renderDevices() {
     }
     tr.append(dnsTd);
 
-    tr.append(makeEl("td", null, formatTime(device.last_seen)));
+    const lastSeenTd = makeEl("td", "cell-nowrap", formatTime(device.last_seen));
+    tr.append(lastSeenTd);
 
     const actionsTd = document.createElement("td");
     const actionRow = makeEl("div", "action-row");
     for (const grp of state.configuredGroups) {
-      const btn = makeEl("button", "btn btn-sm", shortGroupLabel(grp));
+      const icon = groupIconFor(grp);
+      const btn = makeEl("button", "btn btn-icon", icon);
       btn.type = "button";
-      btn.title = `Assign ${device.ip} to ${grp.name}`;
+      btn.title = `Assign to ${grp.name}`;
+      btn.setAttribute("aria-label", `Assign ${device.ip} to ${grp.name}`);
       btn.addEventListener("click", () => classifyDevice(device.ip, "assign", grp.slug));
       actionRow.append(btn);
     }
@@ -708,14 +734,18 @@ function renderDevices() {
       }
     }
     if (device.status !== "flagged") {
-      const flagBtn = makeEl("button", "btn btn-sm btn-subtle", "Flag");
+      const flagBtn = makeEl("button", "btn btn-icon btn-subtle", "🚩");
       flagBtn.type = "button";
+      flagBtn.title = "Flag for later";
+      flagBtn.setAttribute("aria-label", `Flag ${device.ip} for later`);
       flagBtn.addEventListener("click", () => classifyDevice(device.ip, "flag"));
       actionRow.append(flagBtn);
     }
     if (device.status !== "ignored") {
-      const ignoreBtn = makeEl("button", "btn btn-sm btn-subtle", "Ignore");
+      const ignoreBtn = makeEl("button", "btn btn-icon btn-subtle", "🚫");
       ignoreBtn.type = "button";
+      ignoreBtn.title = "Ignore device";
+      ignoreBtn.setAttribute("aria-label", `Ignore ${device.ip}`);
       ignoreBtn.addEventListener("click", () => classifyDevice(device.ip, "ignore"));
       actionRow.append(ignoreBtn);
     }
@@ -866,7 +896,10 @@ function renderGroups() {
 
     const header = makeEl("div", "group-card-header");
     const titleWrap = document.createElement("div");
-    titleWrap.append(makeEl("h3", null, group.name));
+    const h3 = document.createElement("h3");
+    h3.append(makeEl("span", "group-icon", groupIconFor(group)));
+    h3.append(document.createTextNode(group.name));
+    titleWrap.append(h3);
     if (group.slug) {
       titleWrap.append(makeEl("span", "group-slug", group.slug));
     } else {
@@ -1008,6 +1041,21 @@ function renderGroups() {
   }
 }
 
+function renderGroupIconPicker(selected) {
+  grpIconPickerEl.textContent = "";
+  for (const preset of ICON_PRESETS) {
+    const btn = makeEl("button", "btn btn-icon icon-preset-btn", preset);
+    btn.type = "button";
+    btn.setAttribute("aria-pressed", String(preset === selected));
+    btn.title = `Use ${preset}`;
+    btn.addEventListener("click", () => {
+      grpIconInput.value = preset;
+      renderGroupIconPicker(preset);
+    });
+    grpIconPickerEl.append(btn);
+  }
+}
+
 function openGroupModal(group = null, isNew = false) {
   const editing = Boolean(group && !isNew);
   state.editingGroupSlug = editing ? group.slug : null;
@@ -1015,9 +1063,16 @@ function openGroupModal(group = null, isNew = false) {
   grpSlugInput.value = group?.slug || "";
   grpSlugInput.disabled = editing;
   grpNameInput.value = group?.name || "";
+  const currentIcon = groupIconFor(group || {});
+  grpIconInput.value = currentIcon;
+  renderGroupIconPicker(currentIcon);
   grpNotifyInput.checked = Boolean(group?.notify_action);
   groupDialog.showModal();
 }
+
+grpIconInput.addEventListener("input", () => {
+  renderGroupIconPicker(grpIconInput.value.trim());
+});
 
 document.getElementById("add-group-btn").addEventListener("click", () => openGroupModal(null));
 
@@ -1032,6 +1087,7 @@ groupDialog.addEventListener("close", async () => {
         body: JSON.stringify({
           name: grpNameInput.value.trim(),
           notify_action: grpNotifyInput.checked,
+          icon: grpIconInput.value.trim(),
         }),
       });
       showToast("Group updated");
@@ -1042,6 +1098,7 @@ groupDialog.addEventListener("close", async () => {
           slug: grpSlugInput.value.trim().toLowerCase(),
           name: grpNameInput.value.trim(),
           notify_action: grpNotifyInput.checked,
+          icon: grpIconInput.value.trim(),
         }),
       });
       showToast("Group added");
@@ -1075,6 +1132,7 @@ async function loadDashboard() {
     if (statusData.last_error) showAlert(alertBannerEl, statusData.last_error);
 
     renderDevices();
+    renderSettingsGroupIcons();
 
     try {
       const groupsData = await apiFetch("/api/v1/groups");
@@ -1142,8 +1200,73 @@ for (const btn of document.querySelectorAll("[data-filter]")) {
       other.setAttribute("aria-pressed", String(other === btn));
     }
     renderDevices();
+    renderSettingsGroupIcons();
   });
 }
+
+function renderSettingsGroupIcons() {
+  if (!settingsGroupIconsListEl) return;
+  settingsGroupIconsListEl.textContent = "";
+  if (state.configuredGroups.length === 0) {
+    settingsGroupIconsListEl.append(makeEl("p", "muted", "No configured groups yet."));
+    return;
+  }
+  for (const grp of state.configuredGroups) {
+    const row = makeEl("div", "settings-icon-row");
+    const label = document.createElement("label");
+    const inputId = `set-grp-icon-${grp.slug}`;
+    label.htmlFor = inputId;
+    label.textContent = grp.name;
+
+    const input = document.createElement("input");
+    input.id = inputId;
+    input.type = "text";
+    input.maxLength = 16;
+    input.value = groupIconFor(grp);
+    input.dataset.groupSlug = grp.slug;
+    input.className = "settings-icon-input";
+
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", `Preset icon for ${grp.name}`);
+    select.className = "settings-icon-preset";
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = "Pick…";
+    select.append(blank);
+    for (const preset of ICON_PRESETS) {
+      const opt = document.createElement("option");
+      opt.value = preset;
+      opt.textContent = preset;
+      if (preset === input.value) opt.selected = true;
+      select.append(opt);
+    }
+    select.addEventListener("change", () => {
+      if (select.value) input.value = select.value;
+    });
+
+    row.append(label, input, select);
+    settingsGroupIconsListEl.append(row);
+  }
+}
+
+document.getElementById("settings-icons-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const inputs = settingsGroupIconsListEl.querySelectorAll("input[data-group-slug]");
+    await Promise.all(
+      [...inputs].map((inp) =>
+        apiFetch(`/api/v1/groups/${encodeURIComponent(inp.dataset.groupSlug)}`, {
+          method: "PUT",
+          body: JSON.stringify({ icon: inp.value.trim() }),
+        }),
+      ),
+    );
+    showToast("Group icons saved");
+    await loadDashboard();
+  } catch (err) {
+    showAlert(alertBannerEl, err.message);
+  }
+});
 
 // ======================================================================
 // Settings Tab

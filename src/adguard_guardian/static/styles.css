@@ -235,9 +235,13 @@ body {
 
 .wizard-group-row {
   display: grid;
-  grid-template-columns: minmax(110px, 1fr) minmax(150px, 1.6fr) auto auto;
+  grid-template-columns: minmax(100px, 1fr) minmax(140px, 1.5fr) 56px auto auto;
   gap: 0.5rem;
   align-items: center;
+}
+
+.wizard-icon-input {
+  text-align: center;
 }
 
 @media (max-width: 580px) {
@@ -610,8 +614,25 @@ body {
 
 .action-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.cell-nowrap {
+  white-space: nowrap;
+}
+
+.btn-icon {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+  line-height: 1;
 }
 
 .empty-cell {
@@ -681,6 +702,10 @@ body {
     font-weight: 600;
     color: var(--text-muted);
     margin-bottom: 0.25rem;
+  }
+
+  .action-row {
+    flex-wrap: wrap;
   }
 }
 
@@ -939,4 +964,54 @@ dialog h1 {
   flex-wrap: wrap;
   gap: 0.35rem;
   margin-bottom: 0.75rem;
+}
+
+.group-icon {
+  margin-inline-end: 0.35rem;
+}
+
+.icon-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.25rem;
+}
+
+.icon-preset-btn[aria-pressed="true"] {
+  border-color: var(--brand);
+  background: var(--surface-muted);
+  box-shadow: inset 0 0 0 1px var(--brand);
+}
+
+.settings-icons-list {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.settings-icon-row {
+  display: grid;
+  grid-template-columns: 1fr 56px 84px;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.settings-icon-row label {
+  font-size: 0.86rem;
+  font-weight: 500;
+}
+
+.settings-icon-input,
+.settings-icon-preset {
+  padding: 0.32rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  min-height: 32px;
+}
+
+.settings-icon-input {
+  text-align: center;
 }
