@@ -61,7 +61,7 @@ All `/api/v1/*` endpoints (except `/api/v1/auth/*` and first-run `/api/v1/setup/
 - `POST /api/v1/actions/classify` — accepts `{"action_id": "AG_ASSIGN|<slug>|<ip>"}` (`AG_FLAG|<ip>`, `AG_IGNORE|<ip>`) or `{"ip": "...", "action": "assign|flag|ignore", "group": "..."}`.
 - `POST /api/v1/groups/{group}/services` — accepts `{"services": ["youtube", "tiktok"]}`, comma-separated string, or JSON array string; preserves all live IPs and unrelated AdGuard fields.
 - `GET /api/v1/groups` — list managed groups + live AdGuard persistent clients (admin session can also `POST /api/v1/groups`, `PUT /api/v1/groups/{slug}`, `DELETE /api/v1/groups/{slug}`).
-- `DELETE /api/v1/groups/{group}/ips/{ip}` — remove an IP (blocks removing the final identifier).
+- `DELETE /api/v1/groups/{group}/ips/{ip}` — remove an IP (removing the final identifier deletes the empty AdGuard client, which is auto-recreated on the next assign).
 - `GET /api/v1/status`, `POST /api/v1/poll`, `GET /api/v1/devices?status=pending`
 
 ---

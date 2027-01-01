@@ -198,7 +198,11 @@ confirmDialog.addEventListener("close", async () => {
   const action = state.pendingConfirmAction;
   state.pendingConfirmAction = null;
   if (choice === "confirm" && typeof action === "function") {
-    await action();
+    try {
+      await action();
+    } catch (err) {
+      showAlert(alertBannerEl, err.message);
+    }
   }
 });
 
@@ -1061,28 +1065,34 @@ function renderGroups() {
         );
         chip.append(editBtn);
 
-        if (group.ids.length > 1) {
-          const removeBtn = makeEl("button", "chip-remove", "×");
-          removeBtn.type = "button";
-          removeBtn.setAttribute("aria-label", `Remove ${ip} from ${group.name}`);
-          removeBtn.addEventListener("click", () => {
-            openConfirm({
-              title: "Remove IP from group?",
-              message: `Remove ${info.label ? `${info.label} (${ip})` : ip} from "${group.name}"? If it appears again, Guardian will surface it as a new device.`,
-              confirmLabel: "Remove IP",
-              onConfirm: async () => {
-                const target = group.slug || group.name;
-                await apiFetch(
-                  `/api/v1/groups/${encodeURIComponent(target)}/ips/${encodeURIComponent(ip)}`,
-                  { method: "DELETE" },
-                );
-                showToast(`Removed ${ip} from ${group.name}`);
-                await loadDashboard();
-              },
-            });
+        const removeBtn = makeEl("button", "chip-remove", "×");
+        removeBtn.type = "button";
+        removeBtn.setAttribute("aria-label", `Remove ${ip} from ${group.name}`);
+        removeBtn.addEventListener("click", () => {
+          const isLast = group.ids.length === 1;
+          const devLabel = info.label ? `${info.label} (${ip})` : ip;
+          openConfirm({
+            title: "Remove IP from group?",
+            message: isLast
+              ? `Remove ${devLabel} from "${group.name}"? Since it is the last IP in this group, the empty AdGuard Home client will be removed until another device is assigned.`
+              : `Remove ${devLabel} from "${group.name}"? If it appears again, Guardian will surface it as a new device.`,
+            confirmLabel: "Remove IP",
+            onConfirm: async () => {
+              const target = group.slug || group.name;
+              const res = await apiFetch(
+                `/api/v1/groups/${encodeURIComponent(target)}/ips/${encodeURIComponent(ip)}`,
+                { method: "DELETE" },
+              );
+              showToast(
+                res.deleted_client
+                  ? `Removed ${ip} and cleared empty AdGuard client "${group.name}"`
+                  : `Removed ${ip} from ${group.name}`,
+              );
+              await loadDashboard();
+            },
           });
-          chip.append(removeBtn);
-        }
+        });
+        chip.append(removeBtn);
         chipList.append(chip);
       }
       idsWrap.append(chipList);

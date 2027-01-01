@@ -234,6 +234,9 @@ class AdGuardClient:
     async def _post_add(self, client_data: dict[str, Any]) -> None:
         await self._request("POST", "/control/clients/add", json_body=client_data)
 
+    async def _post_delete(self, name: str) -> None:
+        await self._request("POST", "/control/clients/delete", json_body={"name": name})
+
     async def assign_ip(
         self,
         ip: str,
@@ -241,41 +244,24 @@ class AdGuardClient:
         *,
         move_from_other_groups: bool = True,
     ) -> dict[str, Any]:
-        """Append ``ip`` to ``group_name`` via locked read-modify-write."""
+        """Append ``ip`` to ``group_name`` via locked read-modify-write.
+
+        Removes ``ip`` from any other persistent client *before* adding/updating
+        ``group_name`` because AdGuard Home rejects duplicate IPs across clients.
+        """
         cleaned_ip = ip.strip()
         warnings: list[str] = []
+        removed_from: list[str] = []
+        deleted_clients: list[str] = []
+        rollback_ops: list[tuple[str, dict[str, Any]]] = []
 
         async with self._lock:
             payload = await self.get_clients()
             clients = payload["clients"]
             target = self._find_client(clients, group_name)
-            created = False
+            if target is None and not self.auto_create_clients:
+                raise ClientNotFoundError(f"AdGuard client '{group_name}' not found")
 
-            if target is None:
-                if not self.auto_create_clients:
-                    raise ClientNotFoundError(f"AdGuard client '{group_name}' not found")
-                new_client: dict[str, Any] = {
-                    "name": group_name,
-                    "ids": [cleaned_ip],
-                    "use_global_settings": True,
-                    "use_global_blocked_services": False,
-                    "blocked_services": [],
-                    "blocked_services_schedule": {"time_zone": self.timezone},
-                }
-                await self._post_add(new_client)
-                result_client = new_client
-                created = True
-            else:
-                updated = copy.deepcopy(target)
-                ids = list(updated.get("ids") or [])
-                if cleaned_ip not in ids:
-                    ids.append(cleaned_ip)
-                    updated["ids"] = ids
-                    self._ensure_schedule(updated)
-                    await self._post_update(group_name, updated)
-                result_client = updated
-
-            removed_from: list[str] = []
             if move_from_other_groups:
                 for other in clients:
                     other_name = other.get("name") or ""
@@ -284,25 +270,65 @@ class AdGuardClient:
                     other_ids = list(other.get("ids") or [])
                     if cleaned_ip not in other_ids:
                         continue
-                    if len(other_ids) <= 1:
-                        warning = (
-                            f"Left {cleaned_ip} in '{other_name}' because it is that "
-                            f"client's only identifier."
-                        )
-                        logger.warning(warning)
-                        warnings.append(warning)
-                        continue
-                    other_updated = copy.deepcopy(other)
-                    other_updated["ids"] = [i for i in other_ids if i != cleaned_ip]
-                    self._ensure_schedule(other_updated)
-                    await self._post_update(other_name, other_updated)
+                    remaining = [i for i in other_ids if i != cleaned_ip]
+                    if remaining:
+                        other_updated = copy.deepcopy(other)
+                        other_updated["ids"] = remaining
+                        self._ensure_schedule(other_updated)
+                        await self._post_update(other_name, other_updated)
+                        rollback_ops.append(("update", copy.deepcopy(other)))
+                    else:
+                        await self._post_delete(other_name)
+                        deleted_clients.append(other_name)
+                        rollback_ops.append(("add", copy.deepcopy(other)))
                     removed_from.append(other_name)
+
+            created = False
+            try:
+                if target is None:
+                    new_client: dict[str, Any] = {
+                        "name": group_name,
+                        "ids": [cleaned_ip],
+                        "use_global_settings": True,
+                        "use_global_blocked_services": False,
+                        "blocked_services": [],
+                        "blocked_services_schedule": {"time_zone": self.timezone},
+                    }
+                    await self._post_add(new_client)
+                    result_client = new_client
+                    created = True
+                else:
+                    updated = copy.deepcopy(target)
+                    ids = list(updated.get("ids") or [])
+                    if cleaned_ip not in ids:
+                        ids.append(cleaned_ip)
+                        updated["ids"] = ids
+                        self._ensure_schedule(updated)
+                        await self._post_update(group_name, updated)
+                    result_client = updated
+            except AdGuardError:
+                for op, snapshot in reversed(rollback_ops):
+                    try:
+                        self._ensure_schedule(snapshot)
+                        if op == "update":
+                            await self._post_update(snapshot["name"], snapshot)
+                        elif op == "add":
+                            await self._post_add(snapshot)
+                    except AdGuardError as rb_exc:
+                        logger.warning(
+                            "Rollback %s for '%s' failed: %s",
+                            op,
+                            snapshot.get("name"),
+                            rb_exc,
+                        )
+                raise
 
         return {
             "group": group_name,
             "ip": cleaned_ip,
             "created": created,
             "removed_from": removed_from,
+            "deleted_clients": deleted_clients,
             "warnings": warnings,
             "client": result_client,
         }
@@ -330,7 +356,11 @@ class AdGuardClient:
         return updated
 
     async def remove_ip(self, ip: str, group_name: str) -> dict[str, Any]:
-        """Remove ``ip`` from ``group_name`` via locked read-modify-write."""
+        """Remove ``ip`` from ``group_name`` via locked read-modify-write.
+
+        If removing ``ip`` leaves ``group_name`` with no identifiers, deletes the
+        empty AdGuard persistent client (it will be auto-recreated on next assign).
+        """
         cleaned_ip = ip.strip()
 
         async with self._lock:
@@ -346,13 +376,41 @@ class AdGuardClient:
 
             remaining = [i for i in ids if i != cleaned_ip]
             if not remaining:
-                raise LastIdentifierError(
-                    f"Cannot remove '{cleaned_ip}' from '{group_name}': "
-                    f"it is the only identifier on this AdGuard client."
-                )
+                await self._post_delete(group_name)
+                return {"name": group_name, "ids": [], "deleted_client": True}
 
             updated["ids"] = remaining
             self._ensure_schedule(updated)
             await self._post_update(group_name, updated)
 
         return updated
+
+    async def remove_ip_from_all_groups(self, ip: str) -> dict[str, Any]:
+        """Remove exact ``ip`` from every AdGuard persistent client that contains it."""
+        cleaned_ip = ip.strip()
+        removed_from: list[str] = []
+        deleted_clients: list[str] = []
+
+        async with self._lock:
+            payload = await self.get_clients()
+            for client in payload["clients"]:
+                name = client.get("name") or ""
+                ids = list(client.get("ids") or [])
+                if cleaned_ip not in ids:
+                    continue
+                remaining = [i for i in ids if i != cleaned_ip]
+                if remaining:
+                    updated = copy.deepcopy(client)
+                    updated["ids"] = remaining
+                    self._ensure_schedule(updated)
+                    await self._post_update(name, updated)
+                else:
+                    await self._post_delete(name)
+                    deleted_clients.append(name)
+                removed_from.append(name)
+
+        return {
+            "ip": cleaned_ip,
+            "removed_from": removed_from,
+            "deleted_clients": deleted_clients,
+        }

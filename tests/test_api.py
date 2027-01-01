@@ -181,7 +181,7 @@ async def test_services_endpoint_accepts_list_csv_and_json_string(tmp_path: Path
 
 
 @respx.mock
-async def test_remove_ip_endpoint_returns_400_for_last_ip(tmp_path: Path) -> None:
+async def test_remove_ip_endpoint_deletes_last_ip_and_resets_device_status(tmp_path: Path) -> None:
     respx.get(f"{AG_BASE}/control/clients").mock(
         return_value=httpx.Response(
             200,
@@ -191,11 +191,65 @@ async def test_remove_ip_endpoint_returns_400_for_last_ip(tmp_path: Path) -> Non
             },
         )
     )
+    delete_route = respx.post(f"{AG_BASE}/control/clients/delete").mock(
+        return_value=httpx.Response(200, text="OK")
+    )
+
     app = create_app(_make_settings(tmp_path), start_poller=False)
+    app.state.db.set_status("192.168.1.20", "assigned", assigned_group="Son's Devices")
+
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.delete("/api/v1/groups/son/ips/192.168.1.20", headers=AUTH)
-        assert resp.status_code == 400
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["deleted_client"] is True
+        assert body["ids"] == []
+        assert delete_route.call_count == 1
+
+    dev = app.state.db.get_device("192.168.1.20")
+    assert dev is not None
+    assert dev["status"] == "pending"
+    assert dev["assigned_group"] is None
+
+
+@respx.mock
+async def test_flag_and_ignore_remove_ip_from_adguard(tmp_path: Path) -> None:
+    respx.get(f"{AG_BASE}/control/clients").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "clients": [{"name": "Son's Devices", "ids": ["192.168.1.20", "192.168.1.21"]}],
+                "auto_clients": [],
+            },
+        )
+    )
+    update_route = respx.post(f"{AG_BASE}/control/clients/update").mock(
+        return_value=httpx.Response(200, text="OK")
+    )
+
+    app = create_app(_make_settings(tmp_path), start_poller=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        r_flag = await client.post(
+            "/api/v1/actions/classify",
+            headers=AUTH,
+            json={"ip": "192.168.1.20", "action": "flag"},
+        )
+        assert r_flag.status_code == 200
+        assert r_flag.json()["removed_from"] == ["Son's Devices"]
+        assert r_flag.json()["device"]["status"] == "flagged"
+        assert update_route.call_count == 1
+
+        r_ignore = await client.post(
+            "/api/v1/actions/classify",
+            headers=AUTH,
+            json={"ip": "192.168.1.21", "action": "ignore"},
+        )
+        assert r_ignore.status_code == 200
+        assert r_ignore.json()["removed_from"] == ["Son's Devices"]
+        assert r_ignore.json()["device"]["status"] == "ignored"
+        assert update_route.call_count == 2
 
 
 def test_default_groups_include_iot_and_self_hosted() -> None:

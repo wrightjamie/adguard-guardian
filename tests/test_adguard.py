@@ -10,8 +10,8 @@ import respx
 
 from adguard_guardian.adguard import (
     AdGuardClient,
+    AdGuardError,
     ClientNotFoundError,
-    LastIdentifierError,
     is_ip_known,
 )
 
@@ -98,7 +98,21 @@ async def test_assign_ip_auto_create_and_not_found() -> None:
 
 
 @respx.mock
-async def test_assign_ip_moves_from_other_group_only_if_not_last_id() -> None:
+async def test_assign_ip_moves_from_other_group_before_adding_or_updating() -> None:
+    call_log: list[tuple[str, dict]] = []
+
+    def _record_update(request: httpx.Request) -> httpx.Response:
+        call_log.append(("update", json.loads(request.content)))
+        return httpx.Response(200, text="OK")
+
+    def _record_add(request: httpx.Request) -> httpx.Response:
+        call_log.append(("add", json.loads(request.content)))
+        return httpx.Response(200, text="OK")
+
+    def _record_delete(request: httpx.Request) -> httpx.Response:
+        call_log.append(("delete", json.loads(request.content)))
+        return httpx.Response(200, text="OK")
+
     clients = [
         {
             "name": "Son's Devices",
@@ -122,19 +136,77 @@ async def test_assign_ip_moves_from_other_group_only_if_not_last_id() -> None:
     respx.get(f"{BASE}/control/clients").mock(
         return_value=httpx.Response(200, json={"clients": clients, "auto_clients": []})
     )
-    update_route = respx.post(f"{BASE}/control/clients/update").mock(
-        return_value=httpx.Response(200, text="OK")
-    )
+    respx.post(f"{BASE}/control/clients/update").mock(side_effect=_record_update)
+    respx.post(f"{BASE}/control/clients/add").mock(side_effect=_record_add)
+    respx.post(f"{BASE}/control/clients/delete").mock(side_effect=_record_delete)
 
     client = AdGuardClient(BASE)
+
+    # 1. Move from multi-IP group into existing target: source update MUST happen before target update
     res_moved = await client.assign_ip("192.168.1.25", "Trusted Devices")
     assert res_moved["removed_from"] == ["Son's Devices"]
-    assert res_moved["warnings"] == []
-    assert update_route.call_count == 2
+    assert res_moved["deleted_clients"] == []
+    assert [c[0] for c in call_log] == ["update", "update"]
+    assert call_log[0][1]["name"] == "Son's Devices"
+    assert call_log[0][1]["data"]["ids"] == ["192.168.1.20"]
+    assert call_log[1][1]["name"] == "Trusted Devices"
+    assert call_log[1][1]["data"]["ids"] == ["192.168.1.40", "192.168.1.25"]
 
-    res_warn = await client.assign_ip("192.168.1.30", "Trusted Devices")
-    assert res_warn["removed_from"] == []
-    assert len(res_warn["warnings"]) == 1
+    # 2. Move into a brand-new (auto-created) group: source update MUST happen before /add
+    call_log.clear()
+    res_new = await client.assign_ip("192.168.1.25", "IoT Devices")
+    assert res_new["created"] is True
+    assert res_new["removed_from"] == ["Son's Devices"]
+    assert [c[0] for c in call_log] == ["update", "add"]
+    assert call_log[0][1]["name"] == "Son's Devices"
+    assert call_log[1][1]["name"] == "IoT Devices"
+    assert call_log[1][1]["ids"] == ["192.168.1.25"]
+
+    # 3. Move the last IP from a single-IP group: /delete MUST happen before target update
+    call_log.clear()
+    res_last = await client.assign_ip("192.168.1.30", "Trusted Devices")
+    assert res_last["removed_from"] == ["Daughter's Devices"]
+    assert res_last["deleted_clients"] == ["Daughter's Devices"]
+    assert res_last["warnings"] == []
+    assert [c[0] for c in call_log] == ["delete", "update"]
+    assert call_log[0][1] == {"name": "Daughter's Devices"}
+    assert call_log[1][1]["name"] == "Trusted Devices"
+    assert call_log[1][1]["data"]["ids"] == ["192.168.1.40", "192.168.1.30"]
+
+
+@respx.mock
+async def test_assign_ip_rolls_back_source_if_target_fails() -> None:
+    clients = [
+        {
+            "name": "Son's Devices",
+            "ids": ["192.168.1.20"],
+            "use_global_blocked_services": False,
+            "blocked_services": ["youtube"],
+        }
+    ]
+    respx.get(f"{BASE}/control/clients").mock(
+        return_value=httpx.Response(200, json={"clients": clients, "auto_clients": []})
+    )
+    delete_route = respx.post(f"{BASE}/control/clients/delete").mock(
+        return_value=httpx.Response(200, text="OK")
+    )
+    add_route = respx.post(f"{BASE}/control/clients/add").mock(
+        side_effect=[
+            httpx.Response(500, text="AdGuard internal error"),
+            httpx.Response(200, text="OK"),
+        ]
+    )
+
+    client = AdGuardClient(BASE, timezone="Europe/Dublin")
+    with pytest.raises(AdGuardError):
+        await client.assign_ip("192.168.1.20", "Trusted Devices")
+
+    assert delete_route.call_count == 1
+    assert add_route.call_count == 2
+    restored = json.loads(add_route.calls[1].request.content)
+    assert restored["name"] == "Son's Devices"
+    assert restored["ids"] == ["192.168.1.20"]
+    assert restored["blocked_services"] == ["youtube"]
 
 
 @respx.mock
@@ -165,15 +237,48 @@ async def test_update_blocked_services_preserves_live_ips() -> None:
 
 
 @respx.mock
-async def test_remove_ip_blocks_last_identifier() -> None:
+async def test_remove_ip_deletes_client_when_last_identifier() -> None:
     existing = {"name": "Son's Devices", "ids": ["192.168.1.20"]}
     respx.get(f"{BASE}/control/clients").mock(
         return_value=httpx.Response(200, json={"clients": [existing], "auto_clients": []})
     )
+    delete_route = respx.post(f"{BASE}/control/clients/delete").mock(
+        return_value=httpx.Response(200, text="OK")
+    )
 
     client = AdGuardClient(BASE)
-    with pytest.raises(LastIdentifierError):
-        await client.remove_ip("192.168.1.20", "Son's Devices")
+    res = await client.remove_ip("192.168.1.20", "Son's Devices")
+    assert res["ids"] == []
+    assert res["deleted_client"] is True
+    assert delete_route.call_count == 1
+    assert json.loads(delete_route.calls[0].request.content) == {"name": "Son's Devices"}
+
+
+@respx.mock
+async def test_remove_ip_from_all_groups_handles_multi_single_and_cidr() -> None:
+    clients = [
+        {"name": "Son's Devices", "ids": ["192.168.1.20", "192.168.1.21"]},
+        {"name": "Daughter's Devices", "ids": ["192.168.1.20"]},
+        {"name": "Subnet Group", "ids": ["192.168.1.0/24"]},
+    ]
+    respx.get(f"{BASE}/control/clients").mock(
+        return_value=httpx.Response(200, json={"clients": clients, "auto_clients": []})
+    )
+    update_route = respx.post(f"{BASE}/control/clients/update").mock(
+        return_value=httpx.Response(200, text="OK")
+    )
+    delete_route = respx.post(f"{BASE}/control/clients/delete").mock(
+        return_value=httpx.Response(200, text="OK")
+    )
+
+    client = AdGuardClient(BASE)
+    res = await client.remove_ip_from_all_groups("192.168.1.20")
+    assert res["removed_from"] == ["Son's Devices", "Daughter's Devices"]
+    assert res["deleted_clients"] == ["Daughter's Devices"]
+    assert update_route.call_count == 1
+    assert json.loads(update_route.calls[0].request.content)["data"]["ids"] == ["192.168.1.21"]
+    assert delete_route.call_count == 1
+    assert json.loads(delete_route.calls[0].request.content) == {"name": "Daughter's Devices"}
 
 
 @respx.mock

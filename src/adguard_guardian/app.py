@@ -678,16 +678,34 @@ def create_app(
         ip = _validate_ip(raw_ip)
 
         if action == "flag":
+            try:
+                removal = await adguard.remove_ip_from_all_groups(ip)
+            except AdGuardError as exc:
+                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
             device = db.set_status(ip, "flagged", assigned_group=None)
             if payload.display_name is not None:
                 device = db.set_device_name(ip, payload.display_name)
-            return {"action": "flag", "device": device}
+            return {
+                "action": "flag",
+                "removed_from": removal["removed_from"],
+                "deleted_clients": removal["deleted_clients"],
+                "device": device,
+            }
 
         if action == "ignore":
+            try:
+                removal = await adguard.remove_ip_from_all_groups(ip)
+            except AdGuardError as exc:
+                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
             device = db.set_status(ip, "ignored", assigned_group=None)
             if payload.display_name is not None:
                 device = db.set_device_name(ip, payload.display_name)
-            return {"action": "ignore", "device": device}
+            return {
+                "action": "ignore",
+                "removed_from": removal["removed_from"],
+                "deleted_clients": removal["deleted_clients"],
+                "device": device,
+            }
 
         if not raw_group or not raw_group.strip():
             raise HTTPException(
@@ -712,6 +730,7 @@ def create_app(
             "slug": rt.resolve_group_slug(group_name),
             "created_client": adguard_result["created"],
             "removed_from": adguard_result["removed_from"],
+            "deleted_clients": adguard_result.get("deleted_clients", []),
             "warnings": adguard_result["warnings"],
             "device": device,
         }
@@ -907,10 +926,15 @@ def create_app(
         except AdGuardError as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
+        existing = db.get_device(validated_ip)
+        if existing and existing.get("status") == "assigned":
+            db.set_status(validated_ip, "pending", assigned_group=None)
+
         return {
             "group": group_name,
             "removed_ip": validated_ip,
             "ids": list(updated.get("ids") or []),
+            "deleted_client": bool(updated.get("deleted_client", False)),
         }
 
     if STATIC_DIR.is_dir():
